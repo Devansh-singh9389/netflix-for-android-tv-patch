@@ -64,10 +64,13 @@ jobs:
           (cd dist && zip -r tvpatch-smali_classes7.zip smali_classes7)
 
       - name: Optional Full APKM Build (when APKM_URL secret is set)
-        if: ${{ secrets.APKM_URL != '' }}
         env:
           APKM_URL: ${{ secrets.APKM_URL }}
         run: |
+          if [ -z "$APKM_URL" ]; then
+            echo "APKM_URL secret not set — skipping .apkm packaging."
+            exit 0
+          fi
           echo "APKM_URL provided — downloading base bundle and packaging .apkm..."
           curl -L -o input.apkm "$APKM_URL"
           mkdir -p apkm_in
