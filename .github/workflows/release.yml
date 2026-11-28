@@ -21,11 +21,11 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up JDK 11
+      - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
           distribution: "temurin"
-          java-version: "11"
+          java-version: "17"
 
       - name: Set up Python 3
         uses: actions/setup-python@v5
@@ -34,6 +34,8 @@ jobs:
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
+        with:
+          packages: "platform-tools"
 
       - name: Install Android Build Tools & Platform
         run: |
@@ -46,9 +48,7 @@ jobs:
       - name: Build libtvpatch.so (ARM32 ELF32)
         run: |
           mkdir -p dist
-          python native/build_libtvpatch.py
-          # build_libtvpatch.py writes to its configured path; ensure dist/libtvpatch.so exists
-          if [ -f libtvpatch.so ]; then cp libtvpatch.so dist/; fi
+          python native/build_libtvpatch.py dist/libtvpatch.so
 
       - name: Compile tv_bridge (javac -> d8 -> smali_classes7)
         run: |
@@ -63,21 +63,78 @@ jobs:
           cp build_dex/classes.dex dist/tvpatch-classes7.dex
           (cd dist && zip -r tvpatch-smali_classes7.zip smali_classes7)
 
-      - name: Optional Full APKM Build (when APKM_URL secret is set)
+      - name: Build & Sign APKM + Split APKs (when APKM_URL secret is set)
         env:
           APKM_URL: ${{ secrets.APKM_URL }}
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_BASE64 }}
+          TAG_NAME: ${{ github.event.inputs.tag || github.ref_name }}
         run: |
           if [ -z "$APKM_URL" ]; then
             echo "APKM_URL secret not set — skipping .apkm packaging."
             exit 0
           fi
-          echo "APKM_URL provided — downloading base bundle and packaging .apkm..."
+
+          ZIPALIGN="$ANDROID_HOME/build-tools/36.0.0/zipalign"
+          APKSIGNER="$ANDROID_HOME/build-tools/36.0.0/apksigner"
+
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > release.jks
+          else
+            keytool -genkeypair -v -keystore release.jks -alias tvpatch \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass netflixtv123 -keypass netflixtv123 \
+              -dname "CN=TVPatch, OU=Android, O=TVPatch, L=Local, ST=NA, C=US"
+          fi
+
           curl -L -o input.apkm "$APKM_URL"
-          mkdir -p apkm_in
+          mkdir -p apkm_in apkm_out
           unzip -q input.apkm -d apkm_in
+
+          # Decompile base.apk, inject tv_bridge smali & fix @null drawables
           java -jar apktool.jar d -f -o base_decompiled apkm_in/base.apk
-          cp -r dist/smali_classes7/com/netflix/tvpatch base_decompiled/smali_classes7/com/netflix/tvpatch/
-          echo "Note: apply smali hooks & keystore signing in custom runner if needed."
+          mkdir -p base_decompiled/smali_classes7/com/netflix/tvpatch
+          cp -r dist/smali_classes7/com/netflix/tvpatch/* base_decompiled/smali_classes7/com/netflix/tvpatch/
+          (cd base_decompiled && python "$GITHUB_WORKSPACE/scripts/fix_drawables.py")
+          java -jar apktool.jar b -o base_unsigned.apk base_decompiled
+          "$ZIPALIGN" -P 16 -f 4 base_unsigned.apk apkm_out/base.apk
+
+          # Pack libtvpatch.so into split_config.armeabi_v7a.apk
+          if [ -f apkm_in/split_config.armeabi_v7a.apk ]; then
+            python -c "
+          import zipfile, re
+          rx = re.compile(r'^META-INF/(?:MANIFEST\.MF|[^/]+\.(?:SF|RSA|DSA|EC)|STAMP[^/]*)$', re.I)
+          with zipfile.ZipFile('apkm_in/split_config.armeabi_v7a.apk','r') as zin, zipfile.ZipFile('split_arm_tmp.apk','w') as zout:
+              for info in zin.infolist():
+                  if rx.match(info.filename) or info.filename == 'lib/armeabi-v7a/libtvpatch.so':
+                      continue
+                  zi = zipfile.ZipInfo(info.filename, date_time=info.date_time)
+                  zi.compress_type = info.compress_type
+                  zi.external_attr = info.external_attr
+                  zout.writestr(zi, zin.read(info.filename))
+              zi = zipfile.ZipInfo('lib/armeabi-v7a/libtvpatch.so')
+              zi.compress_type = zipfile.ZIP_STORED
+              zi.external_attr = 0o100755 << 16
+              zout.writestr(zi, open('dist/libtvpatch.so','rb').read())
+          "
+            "$ZIPALIGN" -P 16 -f 4 split_arm_tmp.apk apkm_out/split_config.armeabi_v7a.apk
+          fi
+
+          # Copy & sign all splits consistently
+          for f in apkm_in/*.apk; do
+            bn=$(basename "$f")
+            if [ ! -f "apkm_out/$bn" ]; then
+              "$ZIPALIGN" -P 16 -f 4 "$f" "apkm_out/$bn"
+            fi
+            "$APKSIGNER" sign --ks release.jks --ks-key-alias tvpatch \
+              --ks-pass pass:netflixtv123 --key-pass pass:netflixtv123 "apkm_out/$bn"
+          done
+
+          # Copy metadata if present and package .apkm + splits zip
+          for meta in info.json icon.png APKM_installer.url; do
+            if [ -f "apkm_in/$meta" ]; then cp "apkm_in/$meta" apkm_out/; fi
+          done
+          (cd apkm_out && zip -0 -r "$GITHUB_WORKSPACE/dist/netflix-tvpatch-${TAG_NAME}-armv7a.apkm" .)
+          (cd apkm_out && zip -r "$GITHUB_WORKSPACE/dist/netflix-tvpatch-${TAG_NAME}-armv7a-splits.zip" *.apk)
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
@@ -87,6 +144,8 @@ jobs:
           prerelease: true
           generate_release_notes: true
           files: |
+            dist/libtvpatch.so
             dist/tvpatch-classes7.dex
             dist/tvpatch-smali_classes7.zip
             dist/*.apkm
+            dist/*-splits.zip

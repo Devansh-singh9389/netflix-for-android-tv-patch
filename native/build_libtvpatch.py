@@ -1,4 +1,4 @@
-import struct, os
+import struct, os, sys
 
 # Build a minimal valid ARM32 ELF32 shared library (libtvpatch.so)
 # Exports: JNI_OnLoad
@@ -256,7 +256,7 @@ ehdr = struct.pack("<16sHHIIIIIHHHHHH",
 buf[0:52] = ehdr
 buf[52:52+len(phdrs)] = phdrs
 
-out = r"C:\Users\Nitro\.gemini\antigravity\brain\71206295-71c6-48a8-ba07-4c9c5c403877\scratch\libtvpatch.so"
+out = sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.getcwd(), "libtvpatch.so")
 with open(out, "wb") as fh:
     fh.write(buf)
 print("Wrote", out, len(buf), "bytes")
