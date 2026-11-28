@@ -1,0 +1,13 @@
+*.apk
+*.apkm
+*.idsig
+*.jks
+*.keystore
+build_classes/
+build_dex/
+baksmali_out/
+apkm_stage/
+adb_splits/
+__pycache__/
+*.pyc
+*.log
