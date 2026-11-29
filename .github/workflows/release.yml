@@ -86,7 +86,12 @@ jobs:
               -dname "CN=TVPatch, OU=Android, O=TVPatch, L=Local, ST=NA, C=US"
           fi
 
-          curl -L -o input.apkm "$APKM_URL"
+          if echo "$APKM_URL" | grep -q "drive.google.com"; then
+            pip install -q gdown
+            gdown --fuzzy "$APKM_URL" -O input.apkm
+          else
+            curl -L -o input.apkm "$APKM_URL"
+          fi
           mkdir -p apkm_in apkm_out
           unzip -q input.apkm -d apkm_in
 
