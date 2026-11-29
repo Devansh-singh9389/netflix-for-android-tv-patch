@@ -42,6 +42,7 @@ public final class TvNavRailController {
     private static final int ID_BOTTOM_SCRIM = 0x7f0b0054;
     private static final int ID_BOTTOM_TABS = 0x7f0b0055;
     private static final int ID_DOWNLOADS_BTN = 0x7f0b0010;
+    private static final int ID_NAVIGATE_UP = 0x7f0b04a9;
 
     private final hAz activity;
     private final LinearLayout railLayout;
@@ -113,8 +114,9 @@ public final class TvNavRailController {
         }
 
         float density = act.getResources().getDisplayMetrics().density;
-        int collapsedPx = Math.round(64f * density);
-        int expandedPx = Math.round(216f * density);
+        boolean scaledTv = density >= 1.45f;
+        int collapsedPx = Math.round((scaledTv ? 52f : 64f) * density);
+        int expandedPx = Math.round((scaledTv ? 184f : 216f) * density);
 
         applyLeftInset(contentView, collapsedPx);
         applyLeftInset(act.findViewById(ID_TOP_TOOLBAR_CONTAINER), collapsedPx);
@@ -339,17 +341,19 @@ public final class TvNavRailController {
 
     private void openDownloads() {
         try {
+            collapseRail();
             View dlBtn = activity.findViewById(ID_DOWNLOADS_BTN);
-            if (dlBtn != null && dlBtn.isClickable()) {
+            if (dlBtn != null && dlBtn.isShown() && dlBtn.isClickable()) {
                 dlBtn.performClick();
                 return;
             }
-            View found = findViewByDesc(activity.getWindow().getDecorView(), "download");
+            View toolbar = activity.findViewById(ID_TOP_TOOLBAR_CONTAINER);
+            View found = findViewByDesc(toolbar, "view and manage downloads");
             if (found != null) {
                 found.performClick();
                 return;
             }
-            // Fallback: switch to MyNetflix tab where Downloads also lives
+            // Fallback: switch to MyNetflix tab where Downloads also lives (never search content/Details!)
             lcZ bottomBar = activity.bg;
             if (bottomBar != null) {
                 List tabs = bottomBar.getBottomTabs();
@@ -390,7 +394,10 @@ public final class TvNavRailController {
 
     private void switchToTab(BottomTab tab, String rawName) {
         try {
+            collapseRail();
             if (tab.d((i) activity)) {
+                // Already on this tab's Activity (e.g. Home), but may be inside a pushed sub-screen (Downloads/Details)
+                popToTabRoot(0);
                 return;
             }
             Intent intent = tab.a(activity.A());
@@ -402,6 +409,25 @@ public final class TvNavRailController {
                 activity.overridePendingTransition(0, 0);
             }
         } catch (Throwable ignored) {}
+    }
+
+    private void popToTabRoot(final int depth) {
+        if (depth >= 4 || activity.isFinishing() || activity.isDestroyed()) {
+            return;
+        }
+        View navUp = activity.findViewById(ID_NAVIGATE_UP);
+        if (navUp == null) {
+            navUp = findViewByDesc(activity.findViewById(ID_TOP_TOOLBAR_CONTAINER), "navigate up");
+        }
+        if (navUp != null && navUp.isShown() && navUp.isClickable()) {
+            navUp.performClick();
+            activity.getWindow().getDecorView().postDelayed(new Runnable() {
+                @Override
+                public void run() {
+                    popToTabRoot(depth + 1);
+                }
+            }, 120L);
+        }
     }
 
     public boolean isRailFocused() {

@@ -79,15 +79,25 @@ public final class TvDpadController {
         }
     }
 
+    private static final long DPAD_REPEAT_THROTTLE_MS = 85L;
+
     private static final class Session {
         final Activity activity;
         final TvFocusOverlayView overlay;
         final TvNavRailController rail;
         final Handler handler = new Handler(Looper.getMainLooper());
         Candidate currentComposeTarget;
+        Candidate savedRailComposeTarget;
+        View currentViewTarget;
         View lastContentFocus;
         int preferredColumnX = -1;
         boolean layoutScanScheduled = false;
+        long lastDpadEventMs = 0L;
+        long scrollInFlightUntilMs = 0L;
+        boolean hasNavigated = false;
+        Runnable pendingSnapRunnable = null;
+        Runnable cwLongPressRunnable = null;
+        boolean cwLongPressHandled = false;
 
         Session(Activity activity, TvFocusOverlayView overlay, TvNavRailController rail) {
             this.activity = activity;
@@ -110,8 +120,15 @@ public final class TvDpadController {
                                 bt.setVisibility(View.GONE);
                             }
                         }
-                        patchViewFocusability(activity.getWindow().getDecorView());
+                        View decor = activity.getWindow().getDecorView();
                         refreshOverlay(Session.this);
+                        boolean activeNav = (SystemClock.uptimeMillis() - lastDpadEventMs) < 1200L;
+                        boolean hasValidFocus = (currentComposeTarget != null && currentComposeTarget.composeHost.isShown())
+                                || (currentViewTarget != null && currentViewTarget.isShown());
+                        if (!activeNav && !hasValidFocus) {
+                            patchViewFocusability(decor);
+                            ensureInitialFocusIfLost(Session.this, decor);
+                        }
                     }
                 }
             }, 80L);
@@ -149,20 +166,19 @@ public final class TvDpadController {
         vto.addOnGlobalFocusChangeListener(new ViewTreeObserver.OnGlobalFocusChangeListener() {
             @Override
             public void onGlobalFocusChanged(View oldFocus, View newFocus) {
-                if (newFocus != null && session.currentComposeTarget == null) {
+                if (newFocus != null) {
                     if (isInsideRail(newFocus)) {
                         overlay.clearTarget();
                         return;
                     }
-                    if (!(newFocus instanceof aSX)) {
-                        session.lastContentFocus = newFocus;
-                    }
-                    Rect r = new Rect();
-                    if (newFocus.getGlobalVisibleRect(r)) {
-                        int[] loc = new int[2];
-                        newFocus.getLocationOnScreen(loc);
-                        r.set(loc[0], loc[1], loc[0] + newFocus.getWidth(), loc[1] + newFocus.getHeight());
-                        overlay.setTargetBounds(r, activity.getWindow().getDecorView(), extractViewLabel(newFocus));
+                    if (session.currentComposeTarget == null && session.currentViewTarget == null) {
+                        if (!(newFocus instanceof aSX)) {
+                            session.lastContentFocus = newFocus;
+                        }
+                        Rect r = new Rect();
+                        if (newFocus.getGlobalVisibleRect(r)) {
+                            overlay.setTargetBounds(r, activity.getWindow().getDecorView(), extractViewLabel(newFocus));
+                        }
                     }
                 }
             }
@@ -171,6 +187,14 @@ public final class TvDpadController {
             @Override
             public void onGlobalLayout() {
                 session.scheduleFocusSync();
+            }
+        });
+        vto.addOnScrollChangedListener(new ViewTreeObserver.OnScrollChangedListener() {
+            @Override
+            public void onScrollChanged() {
+                if (!activity.isFinishing() && !activity.isDestroyed()) {
+                    refreshOverlay(session);
+                }
             }
         });
         session.scheduleFocusSync();
@@ -202,9 +226,8 @@ public final class TvDpadController {
                     View contentRoot = getContentRoot(activity);
                     return moveFromRailToContent(session, contentRoot != null ? contentRoot : activity.getWindow().getDecorView());
                 } else {
-                    session.currentComposeTarget = null;
-                    session.overlay.clearTarget();
-                    return session.rail.focusRail();
+                    enterRail(session, activity);
+                    return true;
                 }
             }
             return true;
@@ -229,8 +252,48 @@ public final class TvDpadController {
         }
 
         if (event.getAction() != KeyEvent.ACTION_DOWN) {
-            return session.currentComposeTarget != null
-                    && (code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER);
+            if (event.getAction() == KeyEvent.ACTION_UP
+                    && (code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER)
+                    && session.cwLongPressRunnable != null) {
+                session.handler.removeCallbacks(session.cwLongPressRunnable);
+                session.cwLongPressRunnable = null;
+                if (!session.cwLongPressHandled) {
+                    View cf = activity.getCurrentFocus();
+                    if (cf == null || cf.getId() != 0x7f0b01b7) {
+                        cf = session.currentViewTarget;
+                    }
+                    if (cf != null && cf.getId() == 0x7f0b01b7) {
+                        cf.performClick();
+                    }
+                }
+                session.cwLongPressHandled = false;
+                return true;
+            }
+            if (session.rail != null && session.rail.isRailFocused()) {
+                return false;
+            }
+            View cf = activity.getCurrentFocus();
+            if ((cf instanceof android.webkit.WebView || cf instanceof EditText)
+                    && session.currentComposeTarget == null) {
+                return false;
+            }
+            return true;
+        }
+
+        if (code != KeyEvent.KEYCODE_DPAD_CENTER && code != KeyEvent.KEYCODE_ENTER) {
+            long nowMs = SystemClock.uptimeMillis();
+            if (nowMs < session.scrollInFlightUntilMs) {
+                return true;
+            }
+            if (event.getRepeatCount() > 0 && (nowMs - session.lastDpadEventMs) < DPAD_REPEAT_THROTTLE_MS) {
+                return true;
+            }
+            session.lastDpadEventMs = nowMs;
+            session.hasNavigated = true;
+            if (session.pendingSnapRunnable != null) {
+                session.handler.removeCallbacks(session.pendingSnapRunnable);
+                session.pendingSnapRunnable = null;
+            }
         }
 
         View decor = activity.getWindow().getDecorView();
@@ -238,7 +301,6 @@ public final class TvDpadController {
         if (contentRoot == null) {
             contentRoot = decor;
         }
-        patchViewFocusability(decor);
 
         // 1. Left Navigation Rail handling
         if (session.rail != null && session.rail.isRailFocused()) {
@@ -267,15 +329,48 @@ public final class TvDpadController {
                 activateComposeTarget(activity, session.currentComposeTarget);
                 return true;
             }
-            if (currentFocus != null && isGoodFocusTarget(currentFocus, decor)) {
-                if (currentFocus instanceof EditText) {
+            View effectiveFocus = currentFocus;
+            if ((effectiveFocus == null || effectiveFocus instanceof aSX)
+                    && session.currentViewTarget != null && session.currentViewTarget.isShown()) {
+                effectiveFocus = session.currentViewTarget;
+            }
+            if (effectiveFocus != null && isGoodFocusTarget(effectiveFocus, decor)) {
+                if (effectiveFocus instanceof EditText) {
                     InputMethodManager imm = (InputMethodManager) activity.getSystemService(Context.INPUT_METHOD_SERVICE);
                     if (imm != null) {
-                        imm.showSoftInput(currentFocus, 0);
+                        imm.showSoftInput(effectiveFocus, 0);
                     }
                     return true;
                 }
-                currentFocus.performClick();
+                if (effectiveFocus.getId() == 0x7f0b01b7) {
+                    if (event.getRepeatCount() == 0) {
+                        if (session.cwLongPressRunnable != null) {
+                            session.handler.removeCallbacks(session.cwLongPressRunnable);
+                        }
+                        session.cwLongPressHandled = false;
+                        final View cwCard = effectiveFocus;
+                        final Session activeSession = session;
+                        session.cwLongPressRunnable = new Runnable() {
+                            @Override
+                            public void run() {
+                                activeSession.cwLongPressRunnable = null;
+                                activeSession.cwLongPressHandled = true;
+                                ViewParent p = cwCard.getParent();
+                                if (p instanceof View) {
+                                    View menuBtn = ((View) p).findViewById(0x7f0b01ba);
+                                    if (menuBtn != null) {
+                                        menuBtn.performClick();
+                                        return;
+                                    }
+                                }
+                                cwCard.performClick();
+                            }
+                        };
+                        session.handler.postDelayed(session.cwLongPressRunnable, 450L);
+                    }
+                    return true;
+                }
+                effectiveFocus.performClick();
                 return true;
             }
             return false;
@@ -293,9 +388,7 @@ public final class TvDpadController {
                 return true;
             }
             if (code == KeyEvent.KEYCODE_DPAD_LEFT && session.rail != null) {
-                session.currentComposeTarget = null;
-                session.overlay.clearTarget();
-                return session.rail.focusRail();
+                return enterRail(session, activity);
             }
             return false;
         }
@@ -306,12 +399,28 @@ public final class TvDpadController {
             session.preferredColumnX = curRect.centerX();
         }
 
+        View activeCurView = session.currentViewTarget != null ? session.currentViewTarget : currentFocus;
         Candidate next = findBestCandidate(
-                curRect, code, candidates, currentFocus, session.currentComposeTarget, session.preferredColumnX, activity);
+                curRect, code, candidates, activeCurView, session.currentComposeTarget, session.preferredColumnX, activity);
+        if (code == KeyEvent.KEYCODE_DPAD_UP && next != null) {
+            if (isPinnedHeaderCandidate(activity, next) && canScrollVerticallyUp(decor, curRect)) {
+                if (tryScrollInDirection(session, decor, curRect, code)) {
+                    return true;
+                }
+            }
+        }
         if (next != null) {
             applyCandidateFocus(session, decor, next);
-            ensureCandidateVisible(session, decor, next);
+            ensureCandidateVisible(session, decor, next, code);
             return true;
+        }
+
+        // If already at the leftmost edge next to the rail, enter the rail directly
+        if (code == KeyEvent.KEYCODE_DPAD_LEFT && session.rail != null) {
+            float density = activity.getResources().getDisplayMetrics().density;
+            if (curRect.left <= Math.round(90f * density)) {
+                return enterRail(session, activity);
+            }
         }
 
         // 5. No on-screen candidate in that direction: scroll ONLY if container can actually scroll in dir
@@ -321,17 +430,57 @@ public final class TvDpadController {
 
         // 6. On LEFT when at leftmost edge (cannot scroll further left) -> enter Left TV Rail!
         if (code == KeyEvent.KEYCODE_DPAD_LEFT && session.rail != null) {
-            session.currentComposeTarget = null;
-            session.overlay.clearTarget();
-            return session.rail.focusRail();
+            return enterRail(session, activity);
         }
 
         return true; // Swallow unroutable edge DPAD press cleanly
     }
 
+    private static boolean isPinnedHeaderCandidate(Activity activity, Candidate c) {
+        if (c == null) return false;
+        if (c.view != null) {
+            int id = c.view.getId();
+            if (id == 0x7f0b04a9 || id == 0x7f0b0010 || id == 0x7f0b0053 || isInsideViewId(c.view, 0x7f0b0040)) {
+                return true;
+            }
+        }
+        if (c.composeNode != null && c.label != null) {
+            float density = activity.getResources().getDisplayMetrics().density;
+            if (c.bounds.top <= Math.round(115f * density)) {
+                String lbl = c.label.toLowerCase();
+                if ("shows".equals(lbl) || "movies".equals(lbl) || "new & hot".equals(lbl)
+                        || "categories".equals(lbl) || "placeholder".equals(lbl)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static boolean enterRail(Session session, Activity activity) {
+        if (session.rail == null) return false;
+        if (session.currentComposeTarget != null) {
+            session.savedRailComposeTarget = session.currentComposeTarget;
+        }
+        View cur = activity.getCurrentFocus();
+        if (cur != null && cur.isShown() && !isInsideRail(cur) && !(cur instanceof aSX)) {
+            session.lastContentFocus = cur;
+        }
+        session.currentComposeTarget = null;
+        session.overlay.clearTarget();
+        return session.rail.focusRail();
+    }
+
     private static boolean moveFromRailToContent(Session session, View contentRoot) {
         if (session.rail != null) {
             session.rail.collapseRail();
+        }
+        View decor = session.activity.getWindow().getDecorView();
+        if (session.savedRailComposeTarget != null && session.savedRailComposeTarget.composeHost.isShown()) {
+            Candidate restored = session.savedRailComposeTarget;
+            session.savedRailComposeTarget = null;
+            applyCandidateFocus(session, decor, restored);
+            return true;
         }
         if (session.currentComposeTarget != null && session.currentComposeTarget.composeHost.isShown()) {
             session.currentComposeTarget.composeHost.setFocusable(true);
@@ -348,7 +497,6 @@ public final class TvDpadController {
                 return true;
             }
         }
-        View decor = session.activity.getWindow().getDecorView();
         List<Candidate> candidates = new ArrayList<>();
         collectCandidates(session.activity, contentRoot, decor, candidates);
         if (candidates.isEmpty()) {
@@ -373,7 +521,13 @@ public final class TvDpadController {
             return new Rect(session.currentComposeTarget.bounds);
         }
         session.currentComposeTarget = null;
+        if (session.currentViewTarget != null && session.currentViewTarget.isShown()
+                && isGoodFocusTarget(session.currentViewTarget, decor)) {
+            return getScreenRect(session.currentViewTarget);
+        }
+        session.currentViewTarget = null;
         if (currentFocus != null && currentFocus.isShown() && isGoodFocusTarget(currentFocus, decor)) {
+            session.currentViewTarget = currentFocus;
             return getScreenRect(currentFocus);
         }
         return null;
@@ -381,45 +535,95 @@ public final class TvDpadController {
 
     private static void applyCandidateFocus(Session session, View decor, Candidate c) {
         if (c.composeHost != null && c.composeNode != null) {
+            View oldFocus = session.activity.getCurrentFocus();
+            if (oldFocus != null && oldFocus != c.composeHost && !(oldFocus instanceof aSX)) {
+                oldFocus.clearFocus();
+            }
             session.currentComposeTarget = c;
-            c.composeHost.setFocusable(true);
-            c.composeHost.requestFocus();
-            tryInvokeComposeRequestFocus(c.composeNode);
+            session.currentViewTarget = null;
+            if (c.isTextInput) {
+                c.composeHost.setFocusable(true);
+                if (!c.composeHost.hasFocus()) {
+                    c.composeHost.requestFocus();
+                }
+                tryInvokeComposeRequestFocus(c.composeNode);
+            }
             session.overlay.setTargetBounds(c.bounds, decor, c.label);
         } else if (c.view != null) {
             session.currentComposeTarget = null;
-            c.view.setFocusable(true);
-            c.view.requestFocus();
+            session.currentViewTarget = c.view;
             session.lastContentFocus = c.view;
+            if (c.view instanceof EditText) {
+                c.view.setFocusable(true);
+                c.view.requestFocus();
+            }
             session.overlay.setTargetBounds(c.bounds, decor, c.label);
         }
     }
 
-    private static void ensureCandidateVisible(final Session session, final View decor, final Candidate c) {
+    private static Rect getUnclippedBounds(Candidate c) {
+        if (c.composeHost != null && c.composeNode != null) {
+            try {
+                aIc b = c.composeNode.b();
+                if (b != null) {
+                    int[] hostLoc = new int[2];
+                    c.composeHost.getLocationOnScreen(hostLoc);
+                    int l = hostLoc[0] + Math.round(b.c);
+                    int t = hostLoc[1] + Math.round(b.b);
+                    int r = hostLoc[0] + Math.round(b.d);
+                    int bot = hostLoc[1] + Math.round(b.e);
+                    if (r > l && bot > t) {
+                        return new Rect(l, t, r, bot);
+                    }
+                }
+            } catch (Throwable ignored) {}
+        } else if (c.view != null) {
+            int[] loc = new int[2];
+            c.view.getLocationOnScreen(loc);
+            if (c.view.getWidth() > 0 && c.view.getHeight() > 0) {
+                return new Rect(loc[0], loc[1], loc[0] + c.view.getWidth(), loc[1] + c.view.getHeight());
+            }
+        }
+        return new Rect(c.bounds);
+    }
+
+    private static void ensureCandidateVisible(
+            final Session session, final View decor, final Candidate c, final int keyCode) {
         float density = session.activity.getResources().getDisplayMetrics().density;
         int sw = session.activity.getResources().getDisplayMetrics().widthPixels;
         int sh = session.activity.getResources().getDisplayMetrics().heightPixels;
         int railLeft = Math.round(72f * density);
         int rightSafe = sw - Math.round(32f * density);
-        int topSafe = Math.round(56f * density);
-        int bottomSafe = sh - Math.round(40f * density);
+        int topClear = Math.round(112f * density);
+        int bottomSafe = sh - Math.round(48f * density);
 
+        Rect fullBounds = getUnclippedBounds(c);
         int dx = 0;
         int dy = 0;
-        if (c.bounds.right > rightSafe && c.bounds.left > railLeft + 24) {
-            dx = Math.min(c.bounds.right - rightSafe + Math.round(36f * density), c.bounds.left - railLeft);
-        } else if (c.bounds.left < railLeft && c.bounds.right < rightSafe - 24) {
-            dx = c.bounds.left - railLeft - Math.round(24f * density);
+        boolean horizMove = (keyCode == KeyEvent.KEYCODE_DPAD_LEFT || keyCode == KeyEvent.KEYCODE_DPAD_RIGHT);
+        boolean vertMove = (keyCode == KeyEvent.KEYCODE_DPAD_UP || keyCode == KeyEvent.KEYCODE_DPAD_DOWN);
+
+        if (horizMove || fullBounds.right > rightSafe || fullBounds.left < railLeft) {
+            if (fullBounds.right > rightSafe && fullBounds.left > railLeft + 24) {
+                dx = Math.min(fullBounds.right - rightSafe + Math.round(36f * density), fullBounds.left - railLeft);
+            } else if (fullBounds.left < railLeft && fullBounds.right < rightSafe - 24) {
+                dx = fullBounds.left - railLeft - Math.round(24f * density);
+            }
         }
 
-        if (c.bounds.top > Math.round(130f * density)) {
-            if (c.bounds.bottom > bottomSafe && c.bounds.top > topSafe + 48) {
-                dy = Math.min(c.bounds.bottom - bottomSafe + Math.round(44f * density), c.bounds.top - topSafe);
-            } else if (c.bounds.top < topSafe + Math.round(48f * density) && c.bounds.bottom < bottomSafe - 48) {
-                // Only nudge up if inside scrollable list
-                ComposeScrollTarget vCst = findEnclosingComposeScroller(decor, c.bounds, false, -1);
-                if (vCst != null && vCst.canScrollNegative) {
-                    dy = c.bounds.top - (topSafe + Math.round(64f * density));
+        if (vertMove) {
+            if (fullBounds.bottom > bottomSafe && fullBounds.top > topClear) {
+                int targetBottom = sh - Math.round(80f * density);
+                dy = Math.min(fullBounds.bottom - targetBottom, fullBounds.top - topClear);
+            } else if (fullBounds.top < topClear) {
+                boolean canScrollUp = findEnclosingScrollableView(decor, c.bounds, false, -1) != null;
+                if (!canScrollUp) {
+                    ComposeScrollTarget vCst = findEnclosingComposeScroller(decor, c.bounds, false, -1);
+                    canScrollUp = (vCst != null && vCst.canScrollNegative);
+                }
+                if (canScrollUp) {
+                    int targetTop = Math.round(sh * 0.24f);
+                    dy = fullBounds.top - targetTop;
                 }
             }
         }
@@ -456,14 +660,16 @@ public final class TvDpadController {
             }
         }
         if (scrolled) {
-            session.handler.postDelayed(new Runnable() {
+            Runnable syncOverlay = new Runnable() {
                 @Override
                 public void run() {
                     if (!session.activity.isFinishing() && !session.activity.isDestroyed()) {
                         refreshOverlay(session);
                     }
                 }
-            }, 130L);
+            };
+            session.handler.postDelayed(syncOverlay, 160L);
+            session.handler.postDelayed(syncOverlay, 320L);
         }
     }
 
@@ -477,12 +683,15 @@ public final class TvDpadController {
                 if (updated != null && !updated.isEmpty()) {
                     session.currentComposeTarget.bounds.set(updated);
                     session.overlay.setTargetBounds(updated, decor, session.currentComposeTarget.label);
-                    return;
                 }
+                return;
             }
             session.currentComposeTarget = null;
         }
-        View f = session.activity.getCurrentFocus();
+        View f = session.currentViewTarget;
+        if (f == null || !f.isShown()) {
+            f = session.activity.getCurrentFocus();
+        }
         if (f != null && f.isShown() && !isInsideRail(f) && !(f instanceof aSX)) {
             session.overlay.setTargetBounds(getScreenRect(f), decor, extractViewLabel(f));
         } else if (f != null && isInsideRail(f)) {
@@ -572,7 +781,8 @@ public final class TvDpadController {
         for (int pass = 0; pass < maxPass && best == null; pass++) {
             for (Candidate c : candidates) {
                 if (curView != null && c.view == curView && curCompose == null) continue;
-                if (curCompose != null && c.composeNode == curCompose.composeNode) continue;
+                if (curCompose != null && (c.composeNode == curCompose.composeNode
+                        || isSameComposeRect(c.bounds, curCompose.bounds))) continue;
 
                 Rect r = c.bounds;
                 if (r.isEmpty()) continue;
@@ -586,10 +796,13 @@ public final class TvDpadController {
                     int dy = Math.abs(rCy - curCy);
                     if (inTopHeader) {
                         if (rCy >= topHeaderBoundary || dy > Math.round(48f * density)) continue;
-                    } else if (vOverlap <= -18) {
+                    } else if (vOverlap < Math.min(r.height(), cur.height()) / 3) {
                         continue; // Stay strictly on same row!
                     }
                     int gap = Math.max(0, cur.left - r.right);
+                    if (!inTopHeader && cur.width() > 0 && gap > Math.round(cur.width() * 1.2f)) {
+                        continue; // Middle card is still loading semantics; scroll instead of leaping
+                    }
                     double score = gap + dy * 4.5 + (curCx - rCx) * 0.25;
                     if (score < bestScore) {
                         bestScore = score;
@@ -601,10 +814,13 @@ public final class TvDpadController {
                     int dy = Math.abs(rCy - curCy);
                     if (inTopHeader) {
                         if (rCy >= topHeaderBoundary || dy > Math.round(48f * density)) continue;
-                    } else if (vOverlap <= -18) {
+                    } else if (vOverlap < Math.min(r.height(), cur.height()) / 3) {
                         continue; // Stay strictly on same row!
                     }
                     int gap = Math.max(0, r.left - cur.right);
+                    if (!inTopHeader && cur.width() > 0 && gap > Math.round(cur.width() * 1.2f)) {
+                        continue; // Middle card is still loading semantics; scroll instead of leaping
+                    }
                     double score = gap + dy * 4.5 + (rCx - curCx) * 0.25;
                     if (score < bestScore) {
                         bestScore = score;
@@ -618,8 +834,11 @@ public final class TvDpadController {
                     if (pass == 0 && hOverlap < -cur.width() && Math.abs(rCx - targetX) > cur.width() * 2.2) {
                         continue;
                     }
+                    if (pass == 1 && !inTopHeader && Math.abs(rCx - targetX) > Math.max(cur.width() * 3.5, 500)) {
+                        continue;
+                    }
                     int dx = hOverlap > 0 ? Math.abs(rCx - targetX) / 4 : Math.abs(rCx - targetX);
-                    double score = vGap * 14.0 + (curCy - rCy) * 2.2 + dx * 0.55;
+                    double score = vGap * 14.0 + (curCy - rCy) * 2.2 + dx * (pass == 0 ? 0.55 : 1.6);
                     if (score < bestScore) {
                         bestScore = score;
                         best = c;
@@ -632,8 +851,11 @@ public final class TvDpadController {
                     if (pass == 0 && hOverlap < -cur.width() && Math.abs(rCx - targetX) > cur.width() * 2.2) {
                         continue;
                     }
+                    if (pass == 1 && !inTopHeader && Math.abs(rCx - targetX) > Math.max(cur.width() * 3.5, 500)) {
+                        continue;
+                    }
                     int dx = hOverlap > 0 ? Math.abs(rCx - targetX) / 4 : Math.abs(rCx - targetX);
-                    double score = vGap * 14.0 + (rCy - curCy) * 2.2 + dx * 0.55;
+                    double score = vGap * 14.0 + (rCy - curCy) * 2.2 + dx * (pass == 0 ? 0.55 : 1.6);
                     if (score < bestScore) {
                         bestScore = score;
                         best = c;
@@ -642,6 +864,12 @@ public final class TvDpadController {
             }
         }
         return best;
+    }
+
+    private static boolean isSameComposeRect(Rect a, Rect b) {
+        if (a == null || b == null || a.isEmpty() || b.isEmpty()) return false;
+        return Math.abs(a.left - b.left) <= 6 && Math.abs(a.top - b.top) <= 6
+                && Math.abs(a.right - b.right) <= 6 && Math.abs(a.bottom - b.bottom) <= 6;
     }
 
     private static Candidate pickInitialCandidate(List<Candidate> candidates) {
@@ -657,6 +885,13 @@ public final class TvDpadController {
         return best;
     }
 
+    private static boolean canScrollVerticallyUp(View decor, Rect curRect) {
+        if (findEnclosingScrollableView(decor, curRect, false, -1) != null) {
+            return true;
+        }
+        return findEnclosingComposeScroller(decor, curRect, false, -1) != null;
+    }
+
     private static boolean tryScrollInDirection(final Session session, final View decor,
                                                 final Rect curRect, final int keyCode) {
         final int dir = (keyCode == KeyEvent.KEYCODE_DPAD_RIGHT || keyCode == KeyEvent.KEYCODE_DPAD_DOWN) ? 1 : -1;
@@ -665,26 +900,32 @@ public final class TvDpadController {
         // 1. Native Android scrollable containers (RecyclerView, ScrollView, HorizontalScrollView)
         View scrollableView = findEnclosingScrollableView(decor, curRect, horiz, dir);
         if (scrollableView != null) {
-            int delta = horiz
-                    ? Math.max(240, scrollableView.getWidth() * 2 / 5) * dir
-                    : Math.max(240, scrollableView.getHeight() * 2 / 5) * dir;
+            int step = horiz
+                    ? Math.min(280, Math.max(180, Math.round(curRect.width() * 1.1f)))
+                    : Math.min(280, Math.max(180, Math.round(curRect.height() * 1.1f)));
+            int delta = step * dir;
             if (horiz) {
                 scrollViewBy(scrollableView, delta, 0);
+                schedulePostScrollSnap(session, decor, curRect, keyCode, delta, 0, scrollableView, 0);
             } else {
                 scrollViewBy(scrollableView, 0, delta);
+                schedulePostScrollSnap(session, decor, curRect, keyCode, 0, delta, scrollableView, 0);
             }
-            schedulePostScrollSnap(session, decor, curRect, keyCode);
             return true;
         }
 
         // 2. Compose scrollable nodes — ONLY if ScrollAxisRange allows movement in `dir`!
         ComposeScrollTarget cst = findEnclosingComposeScroller(decor, curRect, horiz, dir);
         if (cst != null) {
-            float delta = horiz
-                    ? Math.min(360f, Math.max(220f, cst.bounds.width() * 0.42f)) * dir
-                    : Math.min(340f, Math.max(220f, cst.bounds.height() * 0.44f)) * dir;
+            float step = horiz
+                    ? Math.min(280f, Math.max(180f, curRect.width() * 1.1f))
+                    : Math.min(280f, Math.max(180f, curRect.height() * 1.1f));
+            float delta = step * dir;
+            int sdx = horiz ? Math.round(delta) : 0;
+            int sdy = horiz ? 0 : Math.round(delta);
             if (scrollComposeTarget(cst, horiz ? delta : 0f, horiz ? 0f : delta)) {
-                schedulePostScrollSnap(session, decor, curRect, keyCode);
+                session.scrollInFlightUntilMs = SystemClock.uptimeMillis() + 200L;
+                schedulePostScrollSnap(session, decor, curRect, keyCode, sdx, sdy, null, 0);
                 return true;
             }
         }
@@ -713,61 +954,96 @@ public final class TvDpadController {
         return true;
     }
 
+    private static boolean isRecyclerViewScrolling(View v) {
+        if (v == null) return false;
+        try {
+            if (rvClass != null && rvClass.isInstance(v)) {
+                int state = ((Number) rvClass.getMethod("getScrollState").invoke(v)).intValue();
+                return state != 0;
+            }
+        } catch (Throwable ignored) {}
+        return false;
+    }
+
     private static void schedulePostScrollSnap(final Session session, final View decor,
-                                               final Rect prevRect, final int keyCode) {
-        session.handler.postDelayed(new Runnable() {
+                                               final Rect prevRect, final int keyCode,
+                                               final int scrollDx, final int scrollDy,
+                                               final View scrollView, final int retry) {
+        if (session.pendingSnapRunnable != null) {
+            session.handler.removeCallbacks(session.pendingSnapRunnable);
+        }
+        Runnable snap = new Runnable() {
             @Override
             public void run() {
+                session.pendingSnapRunnable = null;
                 if (session.activity.isFinishing() || session.activity.isDestroyed()) return;
-                patchViewFocusability(decor);
+                if (scrollView != null && retry < 6 && isRecyclerViewScrolling(scrollView)) {
+                    schedulePostScrollSnap(session, decor, prevRect, keyCode, scrollDx, scrollDy, scrollView, retry + 1);
+                    return;
+                }
                 List<Candidate> after = new ArrayList<>();
                 collectCandidates(session.activity, decor, decor, after);
+                Rect adjustedPrev = new Rect(prevRect);
+                if (keyCode == KeyEvent.KEYCODE_DPAD_UP || keyCode == KeyEvent.KEYCODE_DPAD_DOWN) {
+                    adjustedPrev.offset(0, -scrollDy);
+                } else if (scrollDx > 0 || prevRect.left > Math.round(90f * session.activity.getResources().getDisplayMetrics().density)) {
+                    adjustedPrev.offset(-scrollDx, 0);
+                }
+                View activeCurView = session.currentViewTarget != null ? session.currentViewTarget : session.activity.getCurrentFocus();
                 Candidate next = findBestCandidate(
-                        prevRect, keyCode, after, session.activity.getCurrentFocus(),
+                        adjustedPrev, keyCode, after, activeCurView,
                         session.currentComposeTarget, session.preferredColumnX, session.activity);
                 if (next != null) {
                     applyCandidateFocus(session, decor, next);
-                    ensureCandidateVisible(session, decor, next);
+                    ensureCandidateVisible(session, decor, next, keyCode);
                 } else {
                     refreshOverlay(session);
                 }
             }
-        }, 170L);
+        };
+        session.pendingSnapRunnable = snap;
+        session.handler.postDelayed(snap, retry == 0 ? 170L : 50L);
     }
 
-    private static void dispatchComposeGentleDrag(aSX host, Rect bounds, boolean horiz, float signedDist) {
+    private static void dispatchComposeGentleDrag(final aSX host, Rect bounds, boolean horiz, float signedDist) {
         int[] hostLoc = new int[2];
         host.getLocationOnScreen(hostLoc);
-        float startX = bounds.centerX() - hostLoc[0];
-        float startY = bounds.centerY() - hostLoc[1];
-        float dx = horiz ? -signedDist : 0f;
-        float dy = horiz ? 0f : -signedDist;
+        final float startX = bounds.centerX() - hostLoc[0];
+        final float startY = bounds.centerY() - hostLoc[1];
+        final float dx = horiz ? -signedDist : 0f;
+        final float dy = horiz ? 0f : -signedDist;
 
-        long t = SystemClock.uptimeMillis();
-        MotionEvent down = MotionEvent.obtain(t, t, MotionEvent.ACTION_DOWN, startX, startY, 0);
+        final long t0 = SystemClock.uptimeMillis();
+        MotionEvent down = MotionEvent.obtain(t0, t0, MotionEvent.ACTION_DOWN, startX, startY, 0);
         down.setSource(InputDevice.SOURCE_TOUCHSCREEN);
         host.dispatchTouchEvent(down);
         down.recycle();
 
-        int steps = 6;
+        final Handler h = new Handler(Looper.getMainLooper());
+        final int steps = 5;
         for (int i = 1; i <= steps; i++) {
-            float frac = (float) i / (float) steps;
-            MotionEvent move = MotionEvent.obtain(t, t + i * 12L, MotionEvent.ACTION_MOVE,
-                    startX + dx * frac, startY + dy * frac, 0);
-            move.setSource(InputDevice.SOURCE_TOUCHSCREEN);
-            host.dispatchTouchEvent(move);
-            move.recycle();
+            final int step = i;
+            h.postDelayed(new Runnable() {
+                @Override
+                public void run() {
+                    if (!host.isShown()) return;
+                    float frac = (float) step / (float) steps;
+                    long now = SystemClock.uptimeMillis();
+                    MotionEvent move = MotionEvent.obtain(t0, now, MotionEvent.ACTION_MOVE,
+                            startX + dx * frac, startY + dy * frac, 0);
+                    move.setSource(InputDevice.SOURCE_TOUCHSCREEN);
+                    host.dispatchTouchEvent(move);
+                    move.recycle();
+                    if (step == steps) {
+                        MotionEvent up = MotionEvent.obtain(t0, now + 8L, MotionEvent.ACTION_UP,
+                                startX + dx, startY + dy, 0);
+                        up.setSource(InputDevice.SOURCE_TOUCHSCREEN);
+                        host.dispatchTouchEvent(up);
+                        up.recycle();
+                    }
+                }
+            }, i * 16L);
         }
-        MotionEvent settle = MotionEvent.obtain(t, t + (steps + 2) * 12L, MotionEvent.ACTION_MOVE,
-                startX + dx, startY + dy, 0);
-        settle.setSource(InputDevice.SOURCE_TOUCHSCREEN);
-        host.dispatchTouchEvent(settle);
-        settle.recycle();
-        MotionEvent up = MotionEvent.obtain(t, t + (steps + 3) * 12L, MotionEvent.ACTION_UP,
-                startX + dx, startY + dy, 0);
-        up.setSource(InputDevice.SOURCE_TOUCHSCREEN);
-        host.dispatchTouchEvent(up);
-        up.recycle();
     }
 
     private static View findEnclosingScrollableView(View root, Rect curRect, boolean horiz, int dir) {
@@ -789,10 +1065,10 @@ public final class TvDpadController {
         if (!Rect.intersects(r, curRect) && !r.contains(curRect.centerX(), curRect.centerY())) {
             return null;
         }
-        if (horiz && (root.canScrollHorizontally(dir) || root instanceof HorizontalScrollView)) {
+        if (horiz && root.canScrollHorizontally(dir)) {
             return root;
         }
-        if (!horiz && (root.canScrollVertically(dir) || root instanceof ScrollView)) {
+        if (!horiz && root.canScrollVertically(dir)) {
             return root;
         }
         return null;
@@ -809,7 +1085,13 @@ public final class TvDpadController {
                 return;
             }
         } catch (Throwable ignored) {}
-        v.scrollBy(dx, dy);
+        if (v instanceof ScrollView) {
+            ((ScrollView) v).smoothScrollBy(dx, dy);
+        } else if (v instanceof HorizontalScrollView) {
+            ((HorizontalScrollView) v).smoothScrollBy(dx, dy);
+        } else {
+            v.scrollBy(dx, dy);
+        }
     }
 
     private static ComposeScrollTarget findEnclosingComposeScroller(
@@ -894,10 +1176,7 @@ public final class TvDpadController {
         }
         if (v instanceof aSX) {
             collectComposeCandidates(activity, (aSX) v, out);
-            return;
-        }
-
-        if (isGoodFocusTarget(v, decor)) {
+        } else if (isGoodFocusTarget(v, decor)) {
             Rect r = getScreenRect(v);
             if (!r.isEmpty() && !isFullScreenBackdrop(activity, r)) {
                 Candidate c = new Candidate();
@@ -938,13 +1217,19 @@ public final class TvDpadController {
                 if (clickable || editable) {
                     Rect r = getComposeNodeScreenRect(host, node);
                     if (r != null && r.width() > 8 && r.height() > 8 && !isFullScreenBackdrop(activity, r)) {
-                        Candidate c = new Candidate();
-                        c.composeHost = host;
-                        c.composeNode = node;
-                        c.bounds.set(r);
-                        c.isTextInput = editable;
-                        c.label = extractComposeLabel(node, 0);
-                        out.add(c);
+                        int sw = activity.getResources().getDisplayMetrics().widthPixels;
+                        int sh = activity.getResources().getDisplayMetrics().heightPixels;
+                        boolean isHeroWrapper = r.width() > sw * 0.68f && r.height() > sh * 0.45f
+                                && hasClickableDescendant(node, 0);
+                        if (!isHeroWrapper) {
+                            Candidate c = new Candidate();
+                            c.composeHost = host;
+                            c.composeNode = node;
+                            c.bounds.set(r);
+                            c.isTextInput = editable;
+                            c.label = extractComposeLabel(node, 0);
+                            out.add(c);
+                        }
                     }
                 }
             }
@@ -957,6 +1242,28 @@ public final class TvDpadController {
                 }
             }
         } catch (Throwable ignored) {}
+    }
+
+    private static boolean hasClickableDescendant(aXL node, int depth) {
+        if (node == null || depth > 8) return false;
+        try {
+            List children = node.d(false, false);
+            if (children != null) {
+                for (Object ch : children) {
+                    if (ch instanceof aXL) {
+                        aXL child = (aXL) ch;
+                        aXG cfg = child.e();
+                        if (cfg != null && aXE.e(cfg, aXI.n) != null) {
+                            return true;
+                        }
+                        if (hasClickableDescendant(child, depth + 1)) {
+                            return true;
+                        }
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+        return false;
     }
 
     private static String extractComposeLabel(aXL node, int depth) {
@@ -1028,17 +1335,58 @@ public final class TvDpadController {
         return screen;
     }
 
+    private static void ensureInitialFocusIfLost(Session session, View decor) {
+        if (session.rail != null && session.rail.isRailFocused()) return;
+        if (session.currentComposeTarget != null && session.currentComposeTarget.composeHost.isShown()) return;
+        View f = session.activity.getCurrentFocus();
+        if (f != null && f.isShown() && !isInsideRail(f) && !(f instanceof aSX) && isGoodFocusTarget(f, decor)) {
+            return;
+        }
+        if (session.hasNavigated && session.activity.findViewById(0x7f0b01f0) == null) {
+            return;
+        }
+        // On Home (lolomo_scrollable_column), do not hijack focus during scroll/recycle unless nothing has focus at all
+        if (f instanceof aSX && (SystemClock.uptimeMillis() - session.lastDpadEventMs) < 3000L) {
+            return;
+        }
+        List<Candidate> candidates = new ArrayList<>();
+        collectCandidates(session.activity, decor, decor, candidates);
+        if (candidates.isEmpty()) return;
+        Candidate preferred = null;
+        for (Candidate c : candidates) {
+            if (c.view != null && c.view.getId() == 0x7f0b05d9) {
+                preferred = c;
+                break;
+            }
+        }
+        if (preferred == null) {
+            preferred = pickInitialCandidate(candidates);
+        }
+        if (preferred != null) {
+            applyCandidateFocus(session, decor, preferred);
+        }
+    }
+
     private static void patchViewFocusability(View v) {
         if (v == null || !v.isShown() || isSkippedRoot(v)) {
             return;
         }
         if (v instanceof aSX) {
+            ViewGroup vg = (ViewGroup) v;
+            vg.setDescendantFocusability(ViewGroup.FOCUS_AFTER_DESCENDANTS);
+            for (int i = 0; i < vg.getChildCount(); i++) {
+                patchViewFocusability(vg.getChildAt(i));
+            }
             return;
         }
         if (v instanceof ViewGroup) {
             ViewGroup vg = (ViewGroup) v;
             vg.setDescendantFocusability(ViewGroup.FOCUS_AFTER_DESCENDANTS);
-            if (vg.isClickable() && vg.hasOnClickListeners() && vg.getWidth() > 0 && vg.getHeight() > 0) {
+            if (isBlockedDetailsTarget(vg)) {
+                if (vg.isFocusable()) {
+                    vg.setFocusable(false);
+                }
+            } else if (vg.isClickable() && vg.hasOnClickListeners() && vg.getWidth() > 0 && vg.getHeight() > 0) {
                 if (!vg.isFocusable()) {
                     vg.setFocusable(true);
                 }
@@ -1050,6 +1398,10 @@ public final class TvDpadController {
             for (int i = 0; i < vg.getChildCount(); i++) {
                 patchViewFocusability(vg.getChildAt(i));
             }
+        } else if (isBlockedDetailsTarget(v)) {
+            if (v.isFocusable()) {
+                v.setFocusable(false);
+            }
         } else if (v.isClickable() && v.hasOnClickListeners() && v.getWidth() > 0 && v.getHeight() > 0) {
             if (!v.isFocusable()) {
                 v.setFocusable(true);
@@ -1057,13 +1409,45 @@ public final class TvDpadController {
         }
     }
 
+    private static boolean isInsideViewId(View v, int targetId) {
+        View cur = v;
+        while (cur != null) {
+            if (cur.getId() == targetId) return true;
+            ViewParent p = cur.getParent();
+            cur = (p instanceof View) ? (View) p : null;
+        }
+        return false;
+    }
+
+    private static boolean isBlockedDetailsTarget(View v) {
+        int id = v.getId();
+        if (id == 0x7f0b0776
+                || id == 0x7f0b0242
+                || id == 0x7f0b0404
+                || id == 0x7f0b080f
+                || id == 0x7f0b0249
+                || id == 0x7f0b01b5
+                || id == 0x7f0b01ba) {
+            return true;
+        }
+        if (v instanceof TextView
+                && !(v instanceof android.widget.Button)
+                && !(v instanceof EditText)) {
+            return isInsideViewId(v, 0x7f0b01f0);
+        }
+        return false;
+    }
+
     private static boolean isGoodFocusTarget(View v, View decor) {
         if (!v.isShown() || v.getWidth() <= 8 || v.getHeight() <= 8) return false;
         if (v == decor || isSkippedRoot(v) || isInsideRail(v)) return false;
+        Rect vis = new Rect();
+        if (!v.getGlobalVisibleRect(vis) || vis.width() <= 8 || vis.height() <= 8) return false;
         int id = v.getId();
         if (id == ID_CONTENT_CONTAINER || id == 0x7f0b0190 || id == 0x7f0b034a || id == 0x7f0b05f4 || id == 0x7f0b0714) {
             return false;
         }
+        if (isBlockedDetailsTarget(v)) return false;
         if (v instanceof EditText) return true;
         if (v.isClickable() && v.hasOnClickListeners()) return true;
         return v.isFocusable() && !(v instanceof ViewGroup);
@@ -1076,6 +1460,10 @@ public final class TvDpadController {
     }
 
     private static Rect getScreenRect(View v) {
+        Rect vis = new Rect();
+        if (v.getGlobalVisibleRect(vis) && !vis.isEmpty()) {
+            return vis;
+        }
         int[] loc = new int[2];
         v.getLocationOnScreen(loc);
         return new Rect(loc[0], loc[1], loc[0] + v.getWidth(), loc[1] + v.getHeight());
@@ -1119,6 +1507,20 @@ public final class TvDpadController {
     }
 
     private static boolean sNativeLoaded = false;
+
+    public static Context applyTvDensity(Context base) {
+        if (base == null) return null;
+        try {
+            android.content.res.Resources res = base.getResources();
+            android.util.DisplayMetrics dm = res.getDisplayMetrics();
+            if (dm.densityDpi <= 180 && Math.max(dm.widthPixels, dm.heightPixels) >= 1200) {
+                android.content.res.Configuration cfg = new android.content.res.Configuration(res.getConfiguration());
+                cfg.densityDpi = 240;
+                return base.createConfigurationContext(cfg);
+            }
+        } catch (Throwable ignored) {}
+        return base;
+    }
 
     public static void initNative() {
         if (sNativeLoaded) return;
