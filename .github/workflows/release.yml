@@ -88,7 +88,7 @@ jobs:
 
           if echo "$APKM_URL" | grep -q "drive.google.com"; then
             pip install -q gdown
-            gdown --fuzzy "$APKM_URL" -O input.apkm
+            gdown "$APKM_URL" -O input.apkm
           else
             curl -L -o input.apkm "$APKM_URL"
           fi
