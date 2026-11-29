@@ -16,11 +16,25 @@ Most uncertified Android TV boxes and budget projectors cannot run the official 
 
 ## Screenshots
 
-> Add your TV screenshots to `docs/screenshots/` (see the ADB command below).
-
-| Home Feed & Left Rail | Continue Watching & Details |
+| Profile Picker | Left TV Navigation Rail |
 | :---: | :---: |
-| ![Home Screen](docs/screenshots/home.png) | ![Details Screen](docs/screenshots/details.png) |
+| ![Profile Picker](docs/screenshots/profile.png) | ![Left TV Navigation Rail](docs/screenshots/nav.png) |
+
+| Home Feed | Home Feed (Rows) |
+| :---: | :---: |
+| ![Home Feed](docs/screenshots/home.png) | ![Home Feed Rows](docs/screenshots/home1.png) |
+
+| Home Feed (Scroll) | Hero / Details |
+| :---: | :---: |
+| ![Home Feed Scroll](docs/screenshots/home2.png) | ![Hero & Details](docs/screenshots/main.png) |
+
+| Search | Clips |
+| :---: | :---: |
+| ![Search](docs/screenshots/search.png) | ![Clips](docs/screenshots/clip.png) |
+
+| Downloads | App Settings |
+| :---: | :---: |
+| ![Downloads](docs/screenshots/downloads.png) | ![App Settings](docs/screenshots/app_setting.png) |
 
 ---
 
