@@ -175,9 +175,12 @@ public final class TvDpadController {
                         if (!(newFocus instanceof aSX)) {
                             session.lastContentFocus = newFocus;
                         }
-                        Rect r = new Rect();
-                        if (newFocus.getGlobalVisibleRect(r)) {
-                            overlay.setTargetBounds(r, activity.getWindow().getDecorView(), extractViewLabel(newFocus));
+                        View decorView = activity.getWindow().getDecorView();
+                        if (isGoodFocusTarget(newFocus, decorView)) {
+                            Rect r = new Rect();
+                            if (newFocus.getGlobalVisibleRect(r)) {
+                                overlay.setTargetBounds(r, decorView, extractViewLabel(newFocus));
+                            }
                         }
                     }
                 }
@@ -258,10 +261,9 @@ public final class TvDpadController {
                 session.handler.removeCallbacks(session.cwLongPressRunnable);
                 session.cwLongPressRunnable = null;
                 if (!session.cwLongPressHandled) {
-                    View cf = activity.getCurrentFocus();
-                    if (cf == null || cf.getId() != 0x7f0b01b7) {
-                        cf = session.currentViewTarget;
-                    }
+                    View cf = (session.currentViewTarget != null && session.currentViewTarget.isShown())
+                            ? session.currentViewTarget
+                            : activity.getCurrentFocus();
                     if (cf != null && cf.getId() == 0x7f0b01b7) {
                         cf.performClick();
                     }
@@ -329,11 +331,9 @@ public final class TvDpadController {
                 activateComposeTarget(activity, session.currentComposeTarget);
                 return true;
             }
-            View effectiveFocus = currentFocus;
-            if ((effectiveFocus == null || effectiveFocus instanceof aSX)
-                    && session.currentViewTarget != null && session.currentViewTarget.isShown()) {
-                effectiveFocus = session.currentViewTarget;
-            }
+            View effectiveFocus = (session.currentViewTarget != null && session.currentViewTarget.isShown())
+                    ? session.currentViewTarget
+                    : currentFocus;
             if (effectiveFocus != null && isGoodFocusTarget(effectiveFocus, decor)) {
                 if (effectiveFocus instanceof EditText) {
                     InputMethodManager imm = (InputMethodManager) activity.getSystemService(Context.INPUT_METHOD_SERVICE);
@@ -462,11 +462,17 @@ public final class TvDpadController {
         if (session.currentComposeTarget != null) {
             session.savedRailComposeTarget = session.currentComposeTarget;
         }
-        View cur = activity.getCurrentFocus();
-        if (cur != null && cur.isShown() && !isInsideRail(cur) && !(cur instanceof aSX)) {
-            session.lastContentFocus = cur;
+        if (session.currentViewTarget != null && session.currentViewTarget.isShown()
+                && !isInsideRail(session.currentViewTarget)) {
+            session.lastContentFocus = session.currentViewTarget;
+        } else {
+            View cur = activity.getCurrentFocus();
+            if (cur != null && cur.isShown() && !isInsideRail(cur) && !(cur instanceof aSX)) {
+                session.lastContentFocus = cur;
+            }
         }
         session.currentComposeTarget = null;
+        session.currentViewTarget = null;
         session.overlay.clearTarget();
         return session.rail.focusRail();
     }
@@ -489,13 +495,15 @@ public final class TvDpadController {
             return true;
         }
         if (session.lastContentFocus != null && session.lastContentFocus.isShown()
-                && !isInsideRail(session.lastContentFocus)) {
-            session.currentComposeTarget = null;
-            boolean ok = session.lastContentFocus.requestFocus();
-            if (ok) {
-                refreshOverlay(session);
-                return true;
-            }
+                && !isInsideRail(session.lastContentFocus)
+                && isGoodFocusTarget(session.lastContentFocus, decor)) {
+            Candidate restored = new Candidate();
+            restored.view = session.lastContentFocus;
+            restored.bounds.set(getScreenRect(session.lastContentFocus));
+            restored.isTextInput = session.lastContentFocus instanceof EditText;
+            restored.label = extractViewLabel(session.lastContentFocus);
+            applyCandidateFocus(session, decor, restored);
+            return true;
         }
         List<Candidate> candidates = new ArrayList<>();
         collectCandidates(session.activity, contentRoot, decor, candidates);
@@ -1339,6 +1347,10 @@ public final class TvDpadController {
         if (session.rail != null && session.rail.isRailFocused()) return;
         if (session.currentComposeTarget != null && session.currentComposeTarget.composeHost.isShown()) return;
         View f = session.activity.getCurrentFocus();
+        if (f != null && f.getId() == 0x7f0b04a9 && !session.hasNavigated
+                && session.activity.findViewById(0x7f0b05d9) != null) {
+            f = null;
+        }
         if (f != null && f.isShown() && !isInsideRail(f) && !(f instanceof aSX) && isGoodFocusTarget(f, decor)) {
             return;
         }
