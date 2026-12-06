@@ -23,7 +23,7 @@ for sub in ('stubs', 'src'):
         for f in files:
             if f.endswith('.java'):
                 java_files.append(os.path.join(root, f))
-subprocess.check_call(['javac', '--release', '11', '-cp', ANDROID_JAR, '-d', cls_dir] + java_files)
+subprocess.check_call(['javac', '--release', '11', '-encoding', 'UTF-8', '-cp', ANDROID_JAR, '-d', cls_dir] + java_files)
 dex_dir = os.path.join(TV_BRIDGE, 'build_dex')
 shutil.rmtree(dex_dir, ignore_errors=True)
 os.makedirs(dex_dir)

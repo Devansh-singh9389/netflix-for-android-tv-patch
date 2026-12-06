@@ -87,7 +87,7 @@ jobs:
           ANDROID_JAR="$ANDROID_HOME/platforms/android-36/android.jar"
           D8="$ANDROID_HOME/build-tools/36.0.0/d8"
           mkdir -p build_classes build_dex dist/smali_classes7/com/netflix/tvpatch
-          javac --release 11 -cp "$ANDROID_JAR" -d build_classes $(find tv_bridge/stubs tv_bridge/src -name "*.java")
+          javac --release 11 -encoding UTF-8 -cp "$ANDROID_JAR" -d build_classes $(find tv_bridge/stubs tv_bridge/src -name "*.java")
           "$D8" --min-api 28 --output build_dex build_classes/com/netflix/tvpatch/*.class
           python -c "import zipfile; z=zipfile.ZipFile('build_dex/tvpatch.apk','w'); z.write('build_dex/classes.dex','classes.dex')"
           java -jar apktool.jar d -f -r -o baksmali_out build_dex/tvpatch.apk

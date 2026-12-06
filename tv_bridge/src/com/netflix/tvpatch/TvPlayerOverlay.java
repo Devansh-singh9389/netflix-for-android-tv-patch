@@ -457,7 +457,7 @@ public final class TvPlayerOverlay extends FrameLayout {
         langCard.addView(langHeader);
 
         TextView langHint = makeText(12f, Color.rgb(172, 178, 190), false);
-        langHint.setText("LEFT / RIGHT switch column   •   UP / DOWN choose   •   OK apply   •   BACK close");
+        langHint.setText("LEFT / RIGHT switch column   \u2022   UP / DOWN choose   \u2022   OK apply   \u2022   BACK close");
         LinearLayout.LayoutParams lhLp = new LinearLayout.LayoutParams(
                 LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
         lhLp.topMargin = dp(4);
@@ -1070,7 +1070,7 @@ public final class TvPlayerOverlay extends FrameLayout {
                 int epNum = playable.aM_();
                 titleView.setText(show.isEmpty() ? mainTitle : show);
                 if (!playable.ap() && !seasonAbbr.isEmpty() && epNum > 0) {
-                    subtitleView.setText(seasonAbbr + ":E" + epNum + "  •  " + mainTitle);
+                    subtitleView.setText(seasonAbbr + ":E" + epNum + "  \u2022  " + mainTitle);
                 } else {
                     subtitleView.setText(mainTitle);
                 }
@@ -1374,7 +1374,7 @@ public final class TvPlayerOverlay extends FrameLayout {
                     && dismissedSkipEndMs != marks.endRecap) {
                 skipTargetMs = marks.endRecap;
                 skipIsIntro = false;
-                skipPill.setText("Skip Recap  •  OK");
+                skipPill.setText("Skip Recap  \u2022  OK");
                 skipPill.setVisibility(View.VISIBLE);
                 updateSkipPillPlacement();
                 return;
@@ -1384,7 +1384,7 @@ public final class TvPlayerOverlay extends FrameLayout {
                     && dismissedSkipEndMs != marks.endCredit) {
                 skipTargetMs = marks.endCredit;
                 skipIsIntro = true;
-                skipPill.setText("Skip Intro  •  OK");
+                skipPill.setText("Skip Intro  \u2022  OK");
                 skipPill.setVisibility(View.VISIBLE);
                 updateSkipPillPlacement();
                 return;
@@ -1394,7 +1394,7 @@ public final class TvPlayerOverlay extends FrameLayout {
         if (win[0] >= 0 && win[1] > win[0] && posMs >= win[0] && posMs < win[1] - 1000 && dismissedSkipEndMs != (int) win[1]) {
             skipTargetMs = (int) win[1];
             skipIsIntro = true;
-            skipPill.setText("Skip Intro  •  OK");
+            skipPill.setText("Skip Intro  \u2022  OK");
             skipPill.setVisibility(View.VISIBLE);
             updateSkipPillPlacement();
             return;
@@ -1642,7 +1642,7 @@ public final class TvPlayerOverlay extends FrameLayout {
             String sAbbr = safe(next.cp_());
             int ep = next.aM_();
             String epTitle = safe(next.cm_());
-            postPlayTitle.setText(sAbbr.isEmpty() ? epTitle : (sAbbr + ":E" + ep + "  •  " + epTitle));
+            postPlayTitle.setText(sAbbr.isEmpty() ? epTitle : (sAbbr + ":E" + ep + "  \u2022  " + epTitle));
             postPlaySubtitle.setText("Playing next episode automatically...");
             btnPostPlayNow.setText("Play Now");
             btnPostPlayNow.setVisibility(View.VISIBLE);
@@ -1840,11 +1840,11 @@ public final class TvPlayerOverlay extends FrameLayout {
         StringBuilder sb = new StringBuilder();
         if (!audio.isEmpty()) sb.append("Audio: ").append(audio);
         if (!sub.isEmpty()) {
-            if (sb.length() > 0) sb.append("   •   ");
+            if (sb.length() > 0) sb.append("   \u2022   ");
             sb.append("CC: ").append(sub);
         }
         if (Math.abs(speed - 1.0f) >= 0.05f) {
-            if (sb.length() > 0) sb.append("   •   ");
+            if (sb.length() > 0) sb.append("   \u2022   ");
             sb.append(formatSpeed(speed));
         }
         return sb.toString();
@@ -1935,7 +1935,7 @@ public final class TvPlayerOverlay extends FrameLayout {
 
     private TextView makeDrawerItem(String label, boolean active, OnClickListener listener) {
         TextView tv = makeText(14f, active ? Color.WHITE : Color.rgb(212, 216, 224), active);
-        tv.setText((active ? "✓  " : "     ") + label);
+        tv.setText((active ? "\u2713  " : "     ") + label);
         tv.setSingleLine(true);
         tv.setEllipsize(TextUtils.TruncateAt.END);
         tv.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
@@ -2083,7 +2083,7 @@ public final class TvPlayerOverlay extends FrameLayout {
                 if (scrubbing) {
                     String sign = scrubDeltaMs >= 0 ? "+" : "-";
                     String deltaStr = sign + formatTime(Math.abs(scrubDeltaMs));
-                    String text = deltaStr + "  •  " + formatTime(scrubMs);
+                    String text = deltaStr + "  \u2022  " + formatTime(scrubMs);
                     float tw = bubbleTextPaint.measureText(text);
                     float padH = 10f * density;
                     float bw = tw + padH * 2f;
