@@ -45,7 +45,7 @@ jobs:
         run: |
           curl -L -o apktool.jar https://bitbucket.org/iBotPeaches/apktool/downloads/apktool_3.0.3.jar
 
-      - name: Build libtvpatch.so (Universal ABIs: arm64-v8a, armeabi-v7a, x86, x86_64)
+      - name: "Build libtvpatch.so (Universal ABIs: arm64-v8a, armeabi-v7a, x86, x86_64)"
         run: |
           mkdir -p dist/jni/armeabi-v7a dist/jni/arm64-v8a dist/jni/x86 dist/jni/x86_64
           # Always build minimal ARM32 fallback first
