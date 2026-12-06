@@ -45,10 +45,42 @@ jobs:
         run: |
           curl -L -o apktool.jar https://bitbucket.org/iBotPeaches/apktool/downloads/apktool_3.0.3.jar
 
-      - name: Build libtvpatch.so (ARM32 ELF32)
+      - name: Build libtvpatch.so (Universal ABIs: arm64-v8a, armeabi-v7a, x86, x86_64)
         run: |
-          mkdir -p dist
-          python native/build_libtvpatch.py dist/libtvpatch.so
+          mkdir -p dist/jni/armeabi-v7a dist/jni/arm64-v8a dist/jni/x86 dist/jni/x86_64
+          # Always build minimal ARM32 fallback first
+          python native/build_libtvpatch.py dist/jni/armeabi-v7a/libtvpatch.so
+
+          NDK_DIR="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-}}"
+          if [ -z "$NDK_DIR" ] || [ ! -d "$NDK_DIR" ]; then
+            NDK_DIR=$(ls -d "$ANDROID_HOME"/ndk/* /usr/local/lib/android/sdk/ndk/* 2>/dev/null | sort -V | tail -n 1 || true)
+          fi
+          if [ -z "$NDK_DIR" ] || [ ! -d "$NDK_DIR" ]; then
+            yes | sdkmanager "ndk;27.2.12479018" >/dev/null || true
+            NDK_DIR=$(ls -d "$ANDROID_HOME"/ndk/* 2>/dev/null | sort -V | tail -n 1 || true)
+          fi
+
+          TOOLCHAIN="$NDK_DIR/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          if [ -d "$TOOLCHAIN" ]; then
+            compile_abi() {
+              local abi="$1"
+              local cc="$2"
+              local out="dist/jni/$abi/libtvpatch.so"
+              if [ -x "$TOOLCHAIN/$cc" ]; then
+                "$TOOLCHAIN/$cc" -shared -O2 -fPIC -Wl,-z,max-page-size=16384 -Wl,--gc-sections -s native/tvpatch.c -o "$out"
+                echo "Built $out using $cc"
+              fi
+            }
+            compile_abi "armeabi-v7a" "armv7a-linux-androideabi21-clang"
+            compile_abi "arm64-v8a"   "aarch64-linux-android21-clang"
+            compile_abi "x86"         "i686-linux-android21-clang"
+            compile_abi "x86_64"      "x86_64-linux-android21-clang"
+          else
+            echo "::warning::Android NDK toolchain not found; only armeabi-v7a libtvpatch.so was built."
+          fi
+
+          cp dist/jni/armeabi-v7a/libtvpatch.so dist/libtvpatch.so
+          (cd dist/jni && zip -9 -r "$GITHUB_WORKSPACE/dist/libtvpatch-all-abis.zip" .)
 
       - name: Compile tv_bridge (javac -> d8 -> smali_classes7)
         run: |
@@ -103,43 +135,62 @@ jobs:
           java -jar apktool.jar b -o base_unsigned.apk base_decompiled
           "$ZIPALIGN" -P 16 -f 4 base_unsigned.apk apkm_out/base.apk
 
-          # Pack libtvpatch.so into split_config.armeabi_v7a.apk
-          if [ -f apkm_in/split_config.armeabi_v7a.apk ]; then
-            python -c "
-          import zipfile, re
-          rx = re.compile(r'^META-INF/(?:MANIFEST\.MF|[^/]+\.(?:SF|RSA|DSA|EC)|STAMP[^/]*)$', re.I)
-          with zipfile.ZipFile('apkm_in/split_config.armeabi_v7a.apk','r') as zin, zipfile.ZipFile('split_arm_tmp.apk','w') as zout:
-              for info in zin.infolist():
-                  if rx.match(info.filename) or info.filename == 'lib/armeabi-v7a/libtvpatch.so':
-                      continue
-                  zi = zipfile.ZipInfo(info.filename, date_time=info.date_time)
-                  zi.compress_type = info.compress_type
-                  zi.external_attr = info.external_attr
-                  zout.writestr(zi, zin.read(info.filename))
-              zi = zipfile.ZipInfo('lib/armeabi-v7a/libtvpatch.so')
-              zi.compress_type = zipfile.ZIP_STORED
-              zi.external_attr = 0o100755 << 16
-              zout.writestr(zi, open('dist/libtvpatch.so','rb').read())
-          "
-            "$ZIPALIGN" -P 16 -f 4 split_arm_tmp.apk apkm_out/split_config.armeabi_v7a.apk
-          fi
+          # Pack libtvpatch.so into all matching ABI split APKs (universal: arm64-v8a, armeabi-v7a, x86, x86_64)
+          python - <<'PY'
+          import os, re, subprocess, zipfile
 
-          # Copy & sign all splits consistently
+          rx = re.compile(r'^META-INF/(?:MANIFEST\.MF|[^/]+\.(?:SF|RSA|DSA|EC)|STAMP[^/]*)$', re.I)
+          zipalign = os.path.join(os.environ['ANDROID_HOME'], 'build-tools', '36.0.0', 'zipalign')
+          abi_splits = {
+              'armeabi-v7a': 'split_config.armeabi_v7a.apk',
+              'arm64-v8a': 'split_config.arm64_v8a.apk',
+              'x86': 'split_config.x86.apk',
+              'x86_64': 'split_config.x86_64.apk',
+          }
+          for abi, split_name in abi_splits.items():
+              in_apk = os.path.join('apkm_in', split_name)
+              so_path = os.path.join('dist', 'jni', abi, 'libtvpatch.so')
+              if not (os.path.isfile(in_apk) and os.path.isfile(so_path)):
+                  continue
+              tmp_apk = f'split_{abi}_tmp.apk'
+              target_so = f'lib/{abi}/libtvpatch.so'
+              with zipfile.ZipFile(in_apk, 'r') as zin, zipfile.ZipFile(tmp_apk, 'w') as zout:
+                  for info in zin.infolist():
+                      if rx.match(info.filename) or info.filename == target_so:
+                          continue
+                      zi = zipfile.ZipInfo(info.filename, date_time=info.date_time)
+                      zi.compress_type = info.compress_type
+                      zi.external_attr = info.external_attr
+                      zi.create_system = info.create_system
+                      zout.writestr(zi, zin.read(info.filename))
+                  zi = zipfile.ZipInfo(target_so)
+                  zi.compress_type = zipfile.ZIP_STORED
+                  zi.external_attr = 0o100755 << 16
+                  with open(so_path, 'rb') as fh:
+                      zout.writestr(zi, fh.read())
+              out_apk = os.path.join('apkm_out', split_name)
+              subprocess.check_call([zipalign, '-P', '16', '-f', '4', tmp_apk, out_apk])
+              print(f'Injected {target_so} into {out_apk}')
+          PY
+
+          # Copy & sign all splits consistently (disable v4 .idsig bloat)
           for f in apkm_in/*.apk; do
             bn=$(basename "$f")
             if [ ! -f "apkm_out/$bn" ]; then
               "$ZIPALIGN" -P 16 -f 4 "$f" "apkm_out/$bn"
             fi
-            "$APKSIGNER" sign --ks release.jks --ks-key-alias tvpatch \
+            "$APKSIGNER" sign --v4-signing-enabled false --ks release.jks --ks-key-alias tvpatch \
               --ks-pass pass:netflixtv123 --key-pass pass:netflixtv123 "apkm_out/$bn"
           done
+          rm -f apkm_out/*.idsig
 
-          # Copy metadata if present and package .apkm + splits zip
+          # Copy metadata if present and package compressed universal .apkm + splits zip (-9 deflate cuts ~195 MiB -> ~97 MiB)
           for meta in info.json icon.png APKM_installer.url; do
             if [ -f "apkm_in/$meta" ]; then cp "apkm_in/$meta" apkm_out/; fi
           done
-          (cd apkm_out && zip -0 -r "$GITHUB_WORKSPACE/dist/netflix-tvpatch-${TAG_NAME}-armv7a.apkm" .)
-          (cd apkm_out && zip -r "$GITHUB_WORKSPACE/dist/netflix-tvpatch-${TAG_NAME}-armv7a-splits.zip" *.apk)
+          (cd apkm_out && zip -9 -r "$GITHUB_WORKSPACE/dist/netflix-tvpatch-${TAG_NAME}-universal.apkm" . -x "*.idsig")
+          (cd apkm_out && zip -9 -r "$GITHUB_WORKSPACE/dist/netflix-tvpatch-${TAG_NAME}-universal-splits.zip" *.apk)
+          ls -lh "$GITHUB_WORKSPACE"/dist/*.apkm "$GITHUB_WORKSPACE"/dist/*-splits.zip
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
@@ -150,6 +201,7 @@ jobs:
           generate_release_notes: true
           files: |
             dist/libtvpatch.so
+            dist/libtvpatch-all-abis.zip
             dist/tvpatch-classes7.dex
             dist/tvpatch-smali_classes7.zip
             dist/*.apkm

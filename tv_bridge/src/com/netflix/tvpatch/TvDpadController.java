@@ -79,13 +79,14 @@ public final class TvDpadController {
         }
     }
 
-    private static final long DPAD_REPEAT_THROTTLE_MS = 85L;
+    private static final long DPAD_REPEAT_THROTTLE_MS = 45L;
+    private static final Handler MAIN_HANDLER = new Handler(Looper.getMainLooper());
 
     private static final class Session {
         final Activity activity;
         final TvFocusOverlayView overlay;
         final TvNavRailController rail;
-        final Handler handler = new Handler(Looper.getMainLooper());
+        final Handler handler = MAIN_HANDLER;
         Candidate currentComposeTarget;
         Candidate savedRailComposeTarget;
         View currentViewTarget;
@@ -93,6 +94,8 @@ public final class TvDpadController {
         int preferredColumnX = -1;
         boolean layoutScanScheduled = false;
         long lastDpadEventMs = 0L;
+        long lastScrollOverlayMs = 0L;
+        boolean scrollOverlayScheduled = false;
         long scrollInFlightUntilMs = 0L;
         boolean hasNavigated = false;
         Runnable pendingSnapRunnable = null;
@@ -154,8 +157,6 @@ public final class TvDpadController {
 
         TvNavRailController rail = TvNavRailController.attach(activity);
         TvFocusOverlayView overlay = new TvFocusOverlayView(activity);
-        float density = activity.getResources().getDisplayMetrics().density;
-        overlay.setElevation(48f * density);
         decor.addView(overlay, new ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
@@ -195,8 +196,23 @@ public final class TvDpadController {
         vto.addOnScrollChangedListener(new ViewTreeObserver.OnScrollChangedListener() {
             @Override
             public void onScrollChanged() {
-                if (!activity.isFinishing() && !activity.isDestroyed()) {
+                if (activity.isFinishing() || activity.isDestroyed()) return;
+                long now = SystemClock.uptimeMillis();
+                if (now - session.lastScrollOverlayMs >= 48L) {
+                    session.lastScrollOverlayMs = now;
                     refreshOverlay(session);
+                }
+                if (!session.scrollOverlayScheduled) {
+                    session.scrollOverlayScheduled = true;
+                    session.handler.postDelayed(new Runnable() {
+                        @Override
+                        public void run() {
+                            session.scrollOverlayScheduled = false;
+                            if (!activity.isFinishing() && !activity.isDestroyed()) {
+                                refreshOverlay(session);
+                            }
+                        }
+                    }, 64L);
                 }
             }
         });
@@ -444,9 +460,12 @@ public final class TvDpadController {
                 return true;
             }
         }
-        if (c.composeNode != null && c.label != null) {
+        if (c.composeNode != null) {
             float density = activity.getResources().getDisplayMetrics().density;
             if (c.bounds.top <= Math.round(115f * density)) {
+                if (c.label == null || c.label.isEmpty()) {
+                    c.label = extractComposeLabel(c.composeNode, 0);
+                }
                 String lbl = c.label.toLowerCase();
                 if ("shows".equals(lbl) || "movies".equals(lbl) || "new & hot".equals(lbl)
                         || "categories".equals(lbl) || "placeholder".equals(lbl)) {
@@ -556,6 +575,9 @@ public final class TvDpadController {
                 }
                 tryInvokeComposeRequestFocus(c.composeNode);
             }
+            if (c.label == null || c.label.isEmpty()) {
+                c.label = extractComposeLabel(c.composeNode, 0);
+            }
             session.overlay.setTargetBounds(c.bounds, decor, c.label);
         } else if (c.view != null) {
             session.currentComposeTarget = null;
@@ -564,6 +586,9 @@ public final class TvDpadController {
             if (c.view instanceof EditText) {
                 c.view.setFocusable(true);
                 c.view.requestFocus();
+            }
+            if (c.label == null || c.label.isEmpty()) {
+                c.label = extractViewLabel(c.view);
             }
             session.overlay.setTargetBounds(c.bounds, decor, c.label);
         }
@@ -676,8 +701,7 @@ public final class TvDpadController {
                     }
                 }
             };
-            session.handler.postDelayed(syncOverlay, 160L);
-            session.handler.postDelayed(syncOverlay, 320L);
+            session.handler.postDelayed(syncOverlay, 90L);
         }
     }
 
@@ -932,7 +956,7 @@ public final class TvDpadController {
             int sdx = horiz ? Math.round(delta) : 0;
             int sdy = horiz ? 0 : Math.round(delta);
             if (scrollComposeTarget(cst, horiz ? delta : 0f, horiz ? 0f : delta)) {
-                session.scrollInFlightUntilMs = SystemClock.uptimeMillis() + 200L;
+                session.scrollInFlightUntilMs = SystemClock.uptimeMillis() + 45L;
                 schedulePostScrollSnap(session, decor, curRect, keyCode, sdx, sdy, null, 0);
                 return true;
             }
@@ -1010,7 +1034,7 @@ public final class TvDpadController {
             }
         };
         session.pendingSnapRunnable = snap;
-        session.handler.postDelayed(snap, retry == 0 ? 170L : 50L);
+        session.handler.postDelayed(snap, retry == 0 ? 60L : 40L);
     }
 
     private static void dispatchComposeGentleDrag(final aSX host, Rect bounds, boolean horiz, float signedDist) {
@@ -1027,11 +1051,10 @@ public final class TvDpadController {
         host.dispatchTouchEvent(down);
         down.recycle();
 
-        final Handler h = new Handler(Looper.getMainLooper());
-        final int steps = 5;
+        final int steps = 2;
         for (int i = 1; i <= steps; i++) {
             final int step = i;
-            h.postDelayed(new Runnable() {
+            MAIN_HANDLER.postDelayed(new Runnable() {
                 @Override
                 public void run() {
                     if (!host.isShown()) return;
@@ -1043,14 +1066,14 @@ public final class TvDpadController {
                     host.dispatchTouchEvent(move);
                     move.recycle();
                     if (step == steps) {
-                        MotionEvent up = MotionEvent.obtain(t0, now + 8L, MotionEvent.ACTION_UP,
+                        MotionEvent up = MotionEvent.obtain(t0, now + 4L, MotionEvent.ACTION_UP,
                                 startX + dx, startY + dy, 0);
                         up.setSource(InputDevice.SOURCE_TOUCHSCREEN);
                         host.dispatchTouchEvent(up);
                         up.recycle();
                     }
                 }
-            }, i * 16L);
+            }, i * 12L);
         }
     }
 
@@ -1191,7 +1214,6 @@ public final class TvDpadController {
                 c.view = v;
                 c.bounds.set(r);
                 c.isTextInput = v instanceof EditText;
-                c.label = extractViewLabel(v);
                 out.add(c);
             }
         }
@@ -1209,12 +1231,13 @@ public final class TvDpadController {
             aXQ owner = host.ah;
             if (owner == null) return;
             aXL root = owner.d();
-            collectComposeNodesRec(activity, host, root, out, 0);
+            android.util.DisplayMetrics dm = activity.getResources().getDisplayMetrics();
+            collectComposeNodesRec(activity, host, root, out, 0, dm.widthPixels, dm.heightPixels);
         } catch (Throwable ignored) {}
     }
 
     private static void collectComposeNodesRec(
-            Activity activity, aSX host, aXL node, List<Candidate> out, int depth) {
+            Activity activity, aSX host, aXL node, List<Candidate> out, int depth, int sw, int sh) {
         if (node == null || depth > 45 || out.size() > 260) return;
         try {
             aXG cfg = node.e();
@@ -1225,8 +1248,6 @@ public final class TvDpadController {
                 if (clickable || editable) {
                     Rect r = getComposeNodeScreenRect(host, node);
                     if (r != null && r.width() > 8 && r.height() > 8 && !isFullScreenBackdrop(activity, r)) {
-                        int sw = activity.getResources().getDisplayMetrics().widthPixels;
-                        int sh = activity.getResources().getDisplayMetrics().heightPixels;
                         boolean isHeroWrapper = r.width() > sw * 0.68f && r.height() > sh * 0.45f
                                 && hasClickableDescendant(node, 0);
                         if (!isHeroWrapper) {
@@ -1235,7 +1256,6 @@ public final class TvDpadController {
                             c.composeNode = node;
                             c.bounds.set(r);
                             c.isTextInput = editable;
-                            c.label = extractComposeLabel(node, 0);
                             out.add(c);
                         }
                     }
@@ -1245,7 +1265,7 @@ public final class TvDpadController {
             if (children != null) {
                 for (Object ch : children) {
                     if (ch instanceof aXL) {
-                        collectComposeNodesRec(activity, host, (aXL) ch, out, depth + 1);
+                        collectComposeNodesRec(activity, host, (aXL) ch, out, depth + 1, sw, sh);
                     }
                 }
             }

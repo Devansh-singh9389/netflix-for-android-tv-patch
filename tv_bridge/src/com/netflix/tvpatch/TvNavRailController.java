@@ -53,6 +53,7 @@ public final class TvNavRailController {
     private final int collapsedWidthPx;
     private final int expandedWidthPx;
     private TextView activeItemView;
+    private boolean railOpen = false;
 
     private TvNavRailController(
             hAz activity,
@@ -129,7 +130,8 @@ public final class TvNavRailController {
         backdropScrim.setBackground(new GradientDrawable(
                 GradientDrawable.Orientation.LEFT_RIGHT,
                 new int[]{Color.argb(225, 0, 0, 0), Color.argb(150, 0, 0, 0), Color.argb(0, 0, 0, 0)}));
-        backdropScrim.setElevation(20f * density);
+        backdropScrim.setOutlineProvider(null);
+        backdropScrim.setElevation(10f * density);
         backdropScrim.setVisibility(View.GONE);
         root.addView(backdropScrim, createGravityParams(root, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
@@ -137,10 +139,12 @@ public final class TvNavRailController {
         rail.setTag(RAIL_TAG);
         rail.setOrientation(LinearLayout.VERTICAL);
         rail.setGravity(Gravity.TOP);
+        rail.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
         rail.setBackground(new GradientDrawable(
                 GradientDrawable.Orientation.LEFT_RIGHT,
                 new int[]{Color.argb(248, 10, 10, 14), Color.argb(238, 14, 14, 18)}));
-        rail.setElevation(24f * density);
+        rail.setOutlineProvider(null);
+        rail.setElevation(12f * density);
 
         int padH = Math.round(8f * density);
         int padV = Math.round(14f * density);
@@ -304,7 +308,7 @@ public final class TvNavRailController {
         int iconSize = Math.round(22f * density);
 
         final TextView btn = new TextView(activity);
-        btn.setFocusable(true);
+        btn.setFocusable(false);
         btn.setFocusableInTouchMode(false);
         btn.setClickable(true);
         btn.setSingleLine(true);
@@ -430,21 +434,49 @@ public final class TvNavRailController {
         }
     }
 
+    private void setRailButtonsFocusable(boolean focusable) {
+        railLayout.setDescendantFocusability(
+                focusable ? ViewGroup.FOCUS_AFTER_DESCENDANTS : ViewGroup.FOCUS_BLOCK_DESCENDANTS);
+        for (int i = 0; i < itemViews.size(); i++) {
+            TextView tv = itemViews.get(i);
+            if (tv.isFocusable() != focusable) {
+                tv.setFocusable(focusable);
+            }
+        }
+    }
+
     public boolean isRailFocused() {
-        return railLayout.hasFocus();
+        return railOpen && railLayout.hasFocus();
     }
 
     public boolean focusRail() {
         View target = activeItemView != null ? activeItemView : (!itemViews.isEmpty() ? itemViews.get(0) : null);
         if (target != null) {
+            railOpen = true;
+            setRailButtonsFocusable(true);
             boolean ok = target.requestFocus();
+            if (!ok) {
+                for (int i = 0; i < itemViews.size(); i++) {
+                    if (itemViews.get(i).requestFocus()) {
+                        ok = true;
+                        break;
+                    }
+                }
+            }
+            if (!ok) {
+                railOpen = false;
+                setRailButtonsFocusable(false);
+                return false;
+            }
             updateRailExpansion();
-            return ok;
+            return true;
         }
         return false;
     }
 
     public void collapseRail() {
+        railOpen = false;
+        setRailButtonsFocusable(false);
         railLayout.clearFocus();
         ViewGroup.LayoutParams lp = railLayout.getLayoutParams();
         if (lp != null && lp.width != collapsedWidthPx) {
@@ -464,7 +496,11 @@ public final class TvNavRailController {
     }
 
     public void updateRailExpansion() {
-        boolean expanded = railLayout.hasFocus();
+        if (railOpen && !railLayout.hasFocus()) {
+            collapseRail();
+            return;
+        }
+        boolean expanded = railOpen && railLayout.hasFocus();
         ViewGroup.LayoutParams lp = railLayout.getLayoutParams();
         int targetW = expanded ? expandedWidthPx : collapsedWidthPx;
         if (lp != null && lp.width != targetW) {
@@ -481,7 +517,7 @@ public final class TvNavRailController {
         for (int i = 0; i < itemViews.size(); i++) {
             TextView tv = itemViews.get(i);
             tv.setText(expanded ? itemLabels.get(i) : "");
-            boolean focused = tv.isFocused();
+            boolean focused = expanded && tv.isFocused();
             if (focused) {
                 tv.setTextColor(Color.WHITE);
                 tv.setTypeface(Typeface.DEFAULT_BOLD);

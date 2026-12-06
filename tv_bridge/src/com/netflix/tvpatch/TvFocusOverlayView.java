@@ -13,7 +13,6 @@ import android.view.View;
 
 public final class TvFocusOverlayView extends View {
     private final Paint outerGlowPaint;
-    private final Paint darkContrastPaint;
     private final Paint innerStrokePaint;
     private final Paint hudBgPaint;
     private final Paint hudBorderPaint;
@@ -22,15 +21,19 @@ public final class TvFocusOverlayView extends View {
     private final TextPaint hudHintPaint;
 
     private final RectF targetRect = new RectF();
-    private final RectF drawRect = new RectF();
     private final RectF hudRect = new RectF();
 
     private final float density;
     private final float cornerRadius;
     private final float focusExpandPx;
     private final float leftSafeMarginPx;
+    private final float hintWidthPx;
+    private final float titleBaselineOffset;
     private boolean visible = false;
     private String focusLabel = "";
+    private String cachedTitle = "";
+    private float cachedTitleWidth = 0f;
+    private int cachedViewWidth = -1;
 
     public TvFocusOverlayView(Context context) {
         super(context);
@@ -41,13 +44,8 @@ public final class TvFocusOverlayView extends View {
 
         outerGlowPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         outerGlowPaint.setStyle(Paint.Style.STROKE);
-        outerGlowPaint.setStrokeWidth(5.5f * density);
-        outerGlowPaint.setColor(Color.argb(175, 229, 9, 20)); // Netflix Red outer halo
-
-        darkContrastPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        darkContrastPaint.setStyle(Paint.Style.STROKE);
-        darkContrastPaint.setStrokeWidth(3.8f * density);
-        darkContrastPaint.setColor(Color.argb(185, 0, 0, 0));
+        outerGlowPaint.setStrokeWidth(4.5f * density);
+        outerGlowPaint.setColor(Color.argb(200, 229, 9, 20)); // Netflix Red outer halo
 
         innerStrokePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         innerStrokePaint.setStyle(Paint.Style.STROKE);
@@ -76,6 +74,11 @@ public final class TvFocusOverlayView extends View {
         hudHintPaint.setColor(Color.argb(180, 205, 208, 215));
         hudHintPaint.setTextSize(12f * density);
 
+        hintWidthPx = hudHintPaint.measureText("  •  OK");
+        Paint.FontMetrics fm = hudTitlePaint.getFontMetrics();
+        titleBaselineOffset = -(fm.ascent + fm.descent) * 0.5f;
+
+        setOutlineProvider(null);
         setFocusable(false);
         setFocusableInTouchMode(false);
         setClickable(false);
@@ -103,20 +106,29 @@ public final class TvFocusOverlayView extends View {
             clearTarget();
             return;
         }
-        targetRect.set(l, t, r, b);
-        focusLabel = cleanLabel(label);
-        if (!visible) {
-            drawRect.set(targetRect);
-            visible = true;
+        String cleaned = cleanLabel(label);
+        if (visible && Math.abs(targetRect.left - l) < 0.5f && Math.abs(targetRect.top - t) < 0.5f
+                && Math.abs(targetRect.right - r) < 0.5f && Math.abs(targetRect.bottom - b) < 0.5f
+                && cleaned.equals(focusLabel)) {
+            return;
         }
-        postInvalidateOnAnimation();
+        targetRect.set(l, t, r, b);
+        if (!cleaned.equals(focusLabel)) {
+            focusLabel = cleaned;
+            cachedViewWidth = -1;
+        }
+        visible = true;
+        invalidate();
     }
 
     public void clearTarget() {
         if (visible || !focusLabel.isEmpty()) {
             visible = false;
             focusLabel = "";
-            postInvalidateOnAnimation();
+            cachedTitle = "";
+            cachedTitleWidth = 0f;
+            cachedViewWidth = -1;
+            invalidate();
         }
     }
 
@@ -134,26 +146,11 @@ public final class TvFocusOverlayView extends View {
 
     @Override
     protected void onDraw(Canvas canvas) {
-        super.onDraw(canvas);
-        if (!visible || drawRect.isEmpty()) {
+        if (!visible || targetRect.isEmpty()) {
             return;
         }
-        float dx = targetRect.left - drawRect.left;
-        float dy = targetRect.top - drawRect.top;
-        float dw = targetRect.right - drawRect.right;
-        float dh = targetRect.bottom - drawRect.bottom;
-        if (Math.abs(dx) < 1.5f && Math.abs(dy) < 1.5f && Math.abs(dw) < 1.5f && Math.abs(dh) < 1.5f) {
-            drawRect.set(targetRect);
-        } else {
-            drawRect.left += dx * 0.45f;
-            drawRect.top += dy * 0.45f;
-            drawRect.right += dw * 0.45f;
-            drawRect.bottom += dh * 0.45f;
-            postInvalidateOnAnimation();
-        }
-        canvas.drawRoundRect(drawRect, cornerRadius, cornerRadius, outerGlowPaint);
-        canvas.drawRoundRect(drawRect, cornerRadius, cornerRadius, darkContrastPaint);
-        canvas.drawRoundRect(drawRect, cornerRadius, cornerRadius, innerStrokePaint);
+        canvas.drawRoundRect(targetRect, cornerRadius, cornerRadius, outerGlowPaint);
+        canvas.drawRoundRect(targetRect, cornerRadius, cornerRadius, innerStrokePaint);
 
         if (!focusLabel.isEmpty() && getWidth() > leftSafeMarginPx + 180f * density) {
             drawFocusHudPill(canvas);
@@ -161,23 +158,24 @@ public final class TvFocusOverlayView extends View {
     }
 
     private void drawFocusHudPill(Canvas canvas) {
-        String hint = "  •  OK";
-        float maxTextW = Math.max(120f * density, getWidth() - leftSafeMarginPx - 96f * density);
-        CharSequence ellipsized = TextUtils.ellipsize(focusLabel, hudTitlePaint, maxTextW, TextUtils.TruncateAt.END);
-        String title = ellipsized.toString();
+        int vw = getWidth();
+        if (cachedViewWidth != vw) {
+            float maxTextW = Math.max(120f * density, vw - leftSafeMarginPx - 96f * density);
+            cachedTitle = TextUtils.ellipsize(focusLabel, hudTitlePaint, maxTextW, TextUtils.TruncateAt.END).toString();
+            cachedTitleWidth = hudTitlePaint.measureText(cachedTitle);
+            cachedViewWidth = vw;
+        }
 
-        float titleW = hudTitlePaint.measureText(title);
-        float hintW = hudHintPaint.measureText(hint);
         float padH = 14f * density;
         float dotArea = 18f * density;
         float pillH = 34f * density;
-        float pillW = padH + dotArea + titleW + hintW + padH;
+        float pillW = padH + dotArea + cachedTitleWidth + hintWidthPx + padH;
 
         float left = leftSafeMarginPx;
         float bottom = getHeight() - 16f * density;
         // If focused card overlaps bottom-left pill zone, nudge pill to bottom-right
-        if (drawRect.bottom > bottom - pillH - 10f * density && drawRect.left < left + pillW + 12f * density) {
-            left = Math.max(leftSafeMarginPx, getWidth() - pillW - 24f * density);
+        if (targetRect.bottom > bottom - pillH - 10f * density && targetRect.left < left + pillW + 12f * density) {
+            left = Math.max(leftSafeMarginPx, vw - pillW - 24f * density);
         }
         float top = bottom - pillH;
         hudRect.set(left, top, left + pillW, bottom);
@@ -189,10 +187,9 @@ public final class TvFocusOverlayView extends View {
         float cy = (top + bottom) * 0.5f;
         canvas.drawCircle(left + padH + 4f * density, cy, 4.2f * density, hudDotPaint);
 
-        Paint.FontMetrics fm = hudTitlePaint.getFontMetrics();
-        float baseline = cy - (fm.ascent + fm.descent) * 0.5f;
+        float baseline = cy + titleBaselineOffset;
         float textX = left + padH + dotArea;
-        canvas.drawText(title, textX, baseline, hudTitlePaint);
-        canvas.drawText(hint, textX + titleW, baseline, hudHintPaint);
+        canvas.drawText(cachedTitle, textX, baseline, hudTitlePaint);
+        canvas.drawText("  •  OK", textX + cachedTitleWidth, baseline, hudHintPaint);
     }
 }
