@@ -1250,7 +1250,9 @@ public final class TvDpadController {
                     if (r != null && r.width() > 8 && r.height() > 8 && !isFullScreenBackdrop(activity, r)) {
                         boolean isHeroWrapper = r.width() > sw * 0.68f && r.height() > sh * 0.45f
                                 && hasClickableDescendant(node, 0);
-                        if (!isHeroWrapper) {
+                        boolean isLogoNode = !hasClickableDescendant(node, 0)
+                                && isNetflixLogoText(extractComposeLabel(node, 0));
+                        if (!isHeroWrapper && !isLogoNode) {
                             Candidate c = new Candidate();
                             c.composeHost = host;
                             c.composeNode = node;
@@ -1451,6 +1453,15 @@ public final class TvDpadController {
         return false;
     }
 
+    private static boolean isNetflixLogoText(CharSequence raw) {
+        if (raw == null) return false;
+        String s = raw.toString().trim().toLowerCase(java.util.Locale.ROOT);
+        if (s.isEmpty()) return false;
+        return "netflix".equals(s)
+                || "netflix logo".equals(s)
+                || s.startsWith("please wait while we start the netflix");
+    }
+
     private static boolean isBlockedDetailsTarget(View v) {
         int id = v.getId();
         if (id == 0x7f0b0776
@@ -1459,7 +1470,19 @@ public final class TvDpadController {
                 || id == 0x7f0b080f
                 || id == 0x7f0b0249
                 || id == 0x7f0b01b5
-                || id == 0x7f0b01ba) {
+                || id == 0x7f0b01ba
+                || id == 0x7f0b0140
+                || id == 0x7f0b03d9
+                || id == 0x7f0b045f
+                || id == 0x7f0b0706
+                || id == 0x7f0b0708
+                || id == 0x7f0b0709) {
+            return true;
+        }
+        if (v instanceof android.widget.VideoView) {
+            return true;
+        }
+        if (isNetflixLogoText(v.getContentDescription())) {
             return true;
         }
         if (v instanceof TextView
