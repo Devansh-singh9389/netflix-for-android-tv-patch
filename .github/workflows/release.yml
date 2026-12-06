@@ -132,6 +132,7 @@ jobs:
           mkdir -p base_decompiled/smali_classes7/com/netflix/tvpatch
           cp -r dist/smali_classes7/com/netflix/tvpatch/* base_decompiled/smali_classes7/com/netflix/tvpatch/
           (cd base_decompiled && python "$GITHUB_WORKSPACE/scripts/fix_drawables.py")
+          (cd base_decompiled && python "$GITHUB_WORKSPACE/scripts/patch_player_ui.py")
           java -jar apktool.jar b -o base_unsigned.apk base_decompiled
           "$ZIPALIGN" -P 16 -f 4 base_unsigned.apk apkm_out/base.apk
 

@@ -1,7 +1,7 @@
 import subprocess, shutil, os, time, zipfile, re
 
-SCRATCH = r'C:\Users\Nitro\.gemini\antigravity\brain\71206295-71c6-48a8-ba07-4c9c5c403877\scratch'
-TV_BRIDGE = os.path.join(SCRATCH, 'tv_bridge')
+SCRATCH = r'C:\Users\Nitro\.gemini\antigravity\brain\071a731e-8a1f-4fb1-a580-2a17bda67fa1\scratch'
+TV_BRIDGE = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'tv_bridge'))
 ANDROID_JAR = r'C:\Users\Nitro\AppData\Local\Android\Sdk\platforms\android-36\android.jar'
 D8 = r'C:\Users\Nitro\AppData\Local\Android\Sdk\build-tools\36.0.0\d8.bat'
 APKTOOL = os.path.join(SCRATCH, 'apktool_3.0.3.jar')

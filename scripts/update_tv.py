@@ -1,6 +1,6 @@
 import subprocess, os, time, sys
 
-ADB_DIR = r'C:\Users\Nitro\.gemini\antigravity\brain\71206295-71c6-48a8-ba07-4c9c5c403877\scratch\adb_splits'
+ADB_DIR = r'C:\Users\Nitro\.gemini\antigravity\brain\071a731e-8a1f-4fb1-a580-2a17bda67fa1\scratch\adb_splits'
 dev = '10.174.191.205:5555'
 
 def run(cmd, check=True):
