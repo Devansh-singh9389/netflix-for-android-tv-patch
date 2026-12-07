@@ -160,6 +160,7 @@ public final class TvPlayerOverlay extends FrameLayout {
     private int postPlayFocusIdx = 0;
     private olv cachedNextEpisode = null;
     private long postPlayStartMs = 0L;
+    private boolean postPlayHasNext = false;
 
     // OSD / Focus state
     private boolean osdVisible = false;
@@ -545,7 +546,13 @@ public final class TvPlayerOverlay extends FrameLayout {
         btnPostPlayEpisodes = makePillButton("Episodes");
         btnPostPlayExit = makePillButton("Exit");
         btnPostPlayNow.setOnClickListener(new OnClickListener() {
-            @Override public void onClick(View v) { playNextEpisodeNow(); }
+            @Override public void onClick(View v) {
+                if (postPlayHasNext) {
+                    playNextEpisodeNow();
+                } else {
+                    replayCurrentVideo();
+                }
+            }
         });
         btnPostPlayEpisodes.setOnClickListener(new OnClickListener() {
             @Override public void onClick(View v) {
@@ -704,6 +711,13 @@ public final class TvPlayerOverlay extends FrameLayout {
             }
         }
         return null;
+    }
+
+    public static boolean shouldSuppressCompletionExit(oma playerFrag) {
+        if (playerFrag == null || playerFrag.ba()) return false;
+        TvPlayerOverlay overlay = findByFragment(playerFrag);
+        if (overlay == null || overlay.isDestroyed()) return false;
+        return android.os.Build.VERSION.SDK_INT < 24 || !overlay.activity.isInPictureInPictureMode();
     }
 
     private static void suppressStockComposeLayers(Activity act) {
@@ -1620,10 +1634,16 @@ public final class TvPlayerOverlay extends FrameLayout {
                     @Override
                     public void d(Object obj) {
                         if (obj instanceof Optional && ((Optional<?>) obj).isPresent()) {
-                            Object inner = ((Optional<?>) obj).get();
+                            final Object inner = ((Optional<?>) obj).get();
                             if (inner instanceof olv) {
-                                cachedNextEpisode = (olv) inner;
-                                hasNextEpisode = true;
+                                MAIN.post(new Runnable() {
+                                    @Override public void run() {
+                                        if (!isDestroyed()) {
+                                            cachedNextEpisode = (olv) inner;
+                                            hasNextEpisode = true;
+                                        }
+                                    }
+                                });
                             }
                         }
                     }
@@ -1638,6 +1658,7 @@ public final class TvPlayerOverlay extends FrameLayout {
         oma frag = getFragment();
         if (frag == null) return;
         if (cachedNextEpisode != null && cachedNextEpisode.d != null && cachedNextEpisode.d.L() != null) {
+            postPlayHasNext = true;
             lae next = cachedNextEpisode.d.L();
             String sAbbr = safe(next.cp_());
             int ep = next.aM_();
@@ -1653,6 +1674,7 @@ public final class TvPlayerOverlay extends FrameLayout {
                 MAIN.post(postPlayTickRunnable);
             }
         } else {
+            postPlayHasNext = false;
             postPlayTitle.setText("Playback Finished");
             postPlaySubtitle.setText("Select an option below");
             btnPostPlayNow.setText("Replay");
@@ -1711,6 +1733,14 @@ public final class TvPlayerOverlay extends FrameLayout {
         }
     }
 
+    private void replayCurrentVideo() {
+        hidePostPlay();
+        final oma frag = getFragment();
+        if (frag == null) return;
+        frag.d(0L, false);
+        frag.aH();
+    }
+
     private void playNextEpisodeNow() {
         hidePostPlay();
         final oma frag = getFragment();
@@ -1728,21 +1758,32 @@ public final class TvPlayerOverlay extends FrameLayout {
         Single<Optional<olv>> s = frag.ah();
         if (s != null) {
             s.subscribe(new Consumer<Optional<olv>>() {
-                @Override public void d(Object obj) {
-                    if (obj instanceof Optional && ((Optional<?>) obj).isPresent()) {
-                        Object inner = ((Optional<?>) obj).get();
-                        if (inner instanceof olv) {
-                            frag.b((olv) inner);
-                            return;
+                @Override public void d(final Object obj) {
+                    MAIN.post(new Runnable() {
+                        @Override public void run() {
+                            if (isDestroyed()) return;
+                            if (obj instanceof Optional && ((Optional<?>) obj).isPresent()) {
+                                Object inner = ((Optional<?>) obj).get();
+                                if (inner instanceof olv) {
+                                    frag.b((olv) inner);
+                                    return;
+                                }
+                            }
+                            frag.d(0L, false);
+                            frag.aH();
                         }
-                    }
-                    frag.d(0L, false);
-                    frag.aH();
+                    });
                 }
             }, new Consumer<Throwable>() {
                 @Override public void d(Object err) {
-                    frag.d(0L, false);
-                    frag.aH();
+                    MAIN.post(new Runnable() {
+                        @Override public void run() {
+                            if (!isDestroyed()) {
+                                frag.d(0L, false);
+                                frag.aH();
+                            }
+                        }
+                    });
                 }
             });
         } else {

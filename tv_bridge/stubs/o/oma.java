@@ -23,6 +23,7 @@ public class oma {
     public final Single<Optional<olv>> ah() { return null; }
     public final void b(float f) {}
     public final void b(olv item) {}
+    public final boolean ba() { return false; }
     public final void bl() {}
     public final void d(long posMs, boolean relative) {}
     public final boolean f(boolean z) { return false; }

@@ -242,12 +242,54 @@ def patch_lue(root: str) -> str:
     return "PATCHED"
 
 
+def patch_oma_completion(root: str) -> str:
+    path = find_class_file(root, "Lo/oma;")
+    with open(path, "r", encoding="utf-8") as fh:
+        src = fh.read()
+    if "TvPlayerOverlay;->shouldSuppressCompletionExit" in src:
+        return "ALREADY_PATCHED"
+    bc_match = re.search(
+        r"(\.method public final bc\(\)V\b.*?\.end method)",
+        src,
+        re.DOTALL,
+    )
+    if not bc_match:
+        raise RuntimeError("oma.bc()V not found")
+    bc_body = bc_match.group(1)
+    pattern = re.compile(
+        r"(invoke-interface \{v0\}, Lo/onA;->f\(\)Z\s+"
+        r"move-result v0\s+"
+        r"if-nez v0, :(cond_\w+)\s+)"
+        r"((?:\.line \d+\s+)?"
+        r"invoke-direct \{p0\}, Lo/oma;->br\(\)V\s+"
+        r"(?:\.line \d+\s+)?"
+        r"invoke-virtual \{p0\}, Lo/oma;->aE\(\)V)"
+    )
+    m = pattern.search(bc_body)
+    if not m:
+        raise RuntimeError("oma.bc() completion exit anchor not found")
+    cond_label = m.group(2)
+    guard = (
+        f"{m.group(1)}"
+        "invoke-static {p0}, Lcom/netflix/tvpatch/TvPlayerOverlay;->shouldSuppressCompletionExit(Lo/oma;)Z\n\n"
+        "    move-result v0\n\n"
+        f"    if-nez v0, :{cond_label}\n\n"
+        f"    {m.group(3)}"
+    )
+    new_bc_body = bc_body[:m.start()] + guard + bc_body[m.end():]
+    src = src[:bc_match.start()] + new_bc_body + src[bc_match.end():]
+    with open(path, "w", encoding="utf-8", newline="\n") as fh:
+        fh.write(src)
+    return "PATCHED"
+
+
 def main() -> None:
     root = sys.argv[1] if len(sys.argv) > 1 else os.getcwd()
     results = {
         "PlayerActivity": patch_player_activity(root),
         "opV": patch_opv(root),
         "oma": patch_oma(root),
+        "oma.bc": patch_oma_completion(root),
         "oma$6": patch_oma_state(root),
         "lSG": patch_lsg(root),
         "lUe": patch_lue(root),
